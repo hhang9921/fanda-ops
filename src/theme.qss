@@ -1,0 +1,43 @@
+QWidget {background:@base;color:@text;font:14px "PingFang SC","Microsoft YaHei";selection-background-color:@tint;selection-color:@accent}
+QDialog,QWidget#panel,QTabWidget::pane,QMenu,QWidget#rail,QWidget#head,QStatusBar,QToolTip,QAbstractItemView,QHeaderView {background:@surface}
+QWidget#head,QWidget#rail,QStatusBar{background:transparent;border:0}
+QStackedWidget#workspace{background:@surface;border:1px solid @line;border-radius:16px}
+QPushButton#shade,QPushButton#shade:hover{background:rgba(24,21,31,32);border:0}
+QPushButton#nav{border-radius:10px}
+QPushButton#nav:focus{border:1px solid @accent}
+QLabel#sessionCount{color:@green;font-size:13px;padding-right:12px}
+QLabel,QCheckBox,QDialogButtonBox,QWidget#layoutGroup,QStackedWidget,QTabBar,QWidget#central {background:transparent}
+QLabel#brand{font-size:20px;font-weight:700}
+QLabel#title{font-size:16px;font-weight:650}
+QLabel#muted,QStatusBar{color:@muted;font-size:13px}
+QLabel#ok{color:@green}
+QPushButton,QToolButton{background:@surface;border:1px solid @line;border-radius:6px;padding:7px 12px}
+QPushButton#flat,QPushButton#nav{background:transparent;border:none;text-align:left;padding:9px}
+QPushButton:hover,QToolButton:hover,QPushButton#flat:hover,QPushButton#nav:hover,QPushButton:checked,QPushButton#nav:checked,QMenu::item:selected{background:@tint;color:@accent}
+QPushButton#primary{background:@primary;border-color:@primary;color:@on-primary}
+QPushButton#primary:hover{background:@primary-hover}
+QPushButton:disabled,QToolButton:disabled{color:@muted;background:@base}
+QLineEdit,QComboBox,QSpinBox,QPlainTextEdit,QTextEdit,QTimeEdit{background:@surface;padding:7px;border:1px solid @line;border-radius:6px}
+QComboBox{padding-left:10px;padding-right:4px}
+QComboBox::drop-down{subcontrol-origin:border;subcontrol-position:center right;width:30px;border:none;background:transparent}
+QComboBox:hover,QComboBox:on{border-color:@accent}
+QComboBox#language {background:transparent;border:0;border-left:1px solid @line;border-radius:0;padding-left:12px;padding-right:3px;font-weight:600}
+QComboBox#language::drop-down{border:none;width:20px}
+QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus,QPushButton:focus,QToolButton:focus,QComboBox#language:focus{border:1px solid @accent}
+QTabWidget::pane,QAbstractItemView,QToolTip{border:1px solid @line}
+QTabWidget::tab-bar{alignment:left}
+QTabBar::tab{background:@surface;padding:10px 16px;border-right:1px solid @line}
+QTabBar::tab:selected{background:@tint;color:@accent;border-top:2px solid @accent}
+QTabBar#filter::tab{padding:8px 10px;border:0;border-radius:0;background:transparent;color:@muted}
+QTabBar#filter::tab:hover{color:@accent}
+QTabBar#filter::tab:selected{background:transparent;border-bottom:3px solid @accent;color:@accent}
+QTableWidget{gridline-color:@line;alternate-background-color:@surface}
+QHeaderView::section {background:@base;color:@muted;border:0;border-right:1px solid @line;text-align:left;padding:9px}
+QListWidget::item,QTreeWidget::item,QMenu::item{padding:7px}
+QSplitter::handle {background:@line}
+QProgressBar{border:0;background:@line;border-radius:3px}
+QProgressBar::chunk{background:@accent;border-radius:3px}
+QStatusBar::item{border:0}
+
+QMenu#dataTools{padding:6px 10px;border:1px solid @line}
+QMenu#dataTools::item{padding:9px 16px 9px 10px;border-radius:6px}

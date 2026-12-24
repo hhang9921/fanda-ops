@@ -1,0 +1,9 @@
+<!doctype html><html lang="zh-CN"><meta charset=utf-8><title>帆搭运维 · 顶栏与侧栏设计对照</title>
+<style>*{box-sizing:border-box}body{margin:0;font:14px -apple-system,"PingFang SC",sans-serif;color:#252139;background:#f2f2fa}header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 2vw;background:white;border-bottom:1px solid #e6e4f2}strong{font-size:17px;margin-right:auto}select,button{font:inherit;border:1px solid #ddd9ed;background:white;padding:7px 10px;border-radius:7px;color:inherit;cursor:pointer}button{color:#853aff}main{text-align:center;padding:15px 0;overflow:auto}img{width:auto;max-width:97vw;max-height:calc(100vh - 130px);border-radius:10px;box-shadow:0 5px 17px #27223115;cursor:zoom-in}img.full{max-width:none;max-height:none;cursor:zoom-out}p{margin:12px auto 0;color:#696580}</style>
+<header><strong>帆搭运维 · 顶栏与侧栏</strong><select id="size" aria-label="窗口大小"><option value="1440">1440 × 900</option><option value="1854">1854 × 991</option><option value="1280">1280 × 800</option><option value="1100">1100 × 720</option></select><select id="lang" aria-label="界面语言"><option value="zh-CN">简体中文</option><option value="en-US">English</option></select><select id="theme" aria-label="主题"><option value="light">白色</option><option value="dark">深色</option></select><button id="zoom">原始尺寸</button></header>
+<main><img alt="工作台原生 Qt 设计稿" id="shot"><p id="note"></p></main>
+<script>
+const [sz,ln,th]=document.querySelectorAll('select'),pic=document.querySelector('img'),z=document.querySelector('button');
+function draw(){ln.disabled=sz.value==='1854';pic.src=[sz.value,ln.disabled?'zh-CN':ln.value,th.value].join('-')+'.png';document.querySelector('p').textContent='PySide6 离屏设计稿　·　'+(sz.value==='1100'?'图标侧栏 68 px':'图文侧栏 '+Math.min(222,Math.round(sz.value*.15))+' px')+'　·　示例数据'}
+z.onclick=pic.onclick=()=>{z.textContent=pic.classList.toggle('full')?'适应窗口':'原始尺寸'};document.onchange=draw;draw()
+</script></html>

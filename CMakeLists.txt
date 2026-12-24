@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(Jilian LANGUAGES CXX)
+add_library(jl SHARED src/core.cpp)
+target_compile_features(jl PRIVATE cxx_std_20)
+set_target_properties(jl PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)

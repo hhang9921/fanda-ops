@@ -1,0 +1,40 @@
+{
+  "product": "Fanda Ops",
+  "common": {
+    "settings": "Settings",
+    "language": "Language",
+    "appearance": "Appearance",
+    "theme": "Theme",
+    "light": "Light",
+    "dark": "Dark",
+    "save": "Save",
+    "cancel": "Cancel",
+    "close": "Close",
+    "confirm": "Confirm",
+    "delete": "Delete",
+    "retry": "Retry",
+    "about": "About {product}",
+    "search": "Search",
+    "open": "Open",
+    "help": "Help",
+    "loading": "Loading…",
+    "error": "Something went wrong. Please try again."
+  },
+  "ui": {
+    "home": "Workspace",
+    "quick": "Quick actions",
+    "ssh": "New SSH connection",
+    "db": "New database connection",
+    "query": "New query",
+    "transfer": "Data transfer",
+    "sync": "Data sync",
+    "schema": "Schema sync",
+    "recent": "Recent connections",
+    "servers": "Servers",
+    "databases": "Databases",
+    "tunnel": "SSH tunnel",
+    "direct": "Direct",
+    "filter": "Search by connection name or address"
+  },
+  "productLabel": "Fanda Ops"
+}

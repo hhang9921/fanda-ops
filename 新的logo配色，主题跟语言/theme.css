@@ -1,0 +1,31 @@
+:root {
+  color-scheme: light;
+  --accent: #853AFF;
+  --text: #252139;
+  --muted: #77748E;
+  --surface: #FFFFFF;
+  --base: #F6F6FC;
+  --line: #E6E4F2;
+  --tint: #F0E8FF;
+  --green: #00885D;
+  --red: #C53954;
+  --primary: #853AFF;
+  --primary-hover: #7223DF;
+  --on-primary: #FFFFFF;
+  --logo: #853AFF;
+  --logo-soft: #B088FF;
+}
+:root.dark {
+  color-scheme: dark;
+  --logo: #FFFFFF;
+  --logo-soft: #FFFFFF;
+  --accent: #B088FF;
+  --text: #F6F5FF;
+  --muted: #B1ABC2;
+  --surface: #272231;
+  --base: #18151F;
+  --line: #40394C;
+  --tint: #3B2C53;
+  --green: #53DBAE;
+  --red: #FF8497;
+}

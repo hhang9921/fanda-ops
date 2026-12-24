@@ -1,0 +1,40 @@
+{
+  "product": "帆搭运维",
+  "common": {
+    "settings": "设置",
+    "language": "语言",
+    "appearance": "外观",
+    "theme": "主题",
+    "light": "白色",
+    "dark": "深色",
+    "save": "保存",
+    "cancel": "取消",
+    "close": "关闭",
+    "confirm": "确认",
+    "delete": "删除",
+    "retry": "重试",
+    "about": "关于 {product}",
+    "search": "搜索",
+    "open": "打开",
+    "help": "使用帮助",
+    "loading": "加载中…",
+    "error": "操作失败，请重试。"
+  },
+  "ui": {
+    "home": "工作台",
+    "quick": "快捷操作",
+    "ssh": "新建 SSH 连接",
+    "db": "新建数据库连接",
+    "query": "新建查询",
+    "transfer": "数据传输",
+    "sync": "数据同步",
+    "schema": "结构同步",
+    "recent": "最近连接",
+    "servers": "服务器",
+    "databases": "数据库",
+    "tunnel": "SSH 隧道",
+    "direct": "直连",
+    "filter": "搜索连接名称或地址"
+  },
+  "productLabel": "帆搭 · 运维"
+}

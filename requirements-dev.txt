@@ -1,0 +1,6 @@
+-r requirements.txt
+pytest>=8,<10
+asyncssh>=2.21,<3
+pyinstaller>=6.15,<7
+black>=25
+dmgbuild==2.0.0; sys_platform == "darwin"
