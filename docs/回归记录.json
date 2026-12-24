@@ -1,0 +1,649 @@
+{
+  "platform": "macOS x86_64 · Qt offscreen",
+  "services": [
+    "MySQL",
+    "PostgreSQL 18.4",
+    "Redis",
+    "SSH"
+  ],
+  "passed": 127,
+  "skipped": 0,
+  "failed": 0,
+  "tests": [
+    {
+      "name": "tests.test_db.test_sql[MySQL]",
+      "seconds": "0.068",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_sql[PostgreSQL]",
+      "seconds": "0.245",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_redis",
+      "seconds": "0.109",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_diff[MySQL]",
+      "seconds": "0.121",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_diff[PostgreSQL]",
+      "seconds": "0.108",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_transfer[MySQL]",
+      "seconds": "0.052",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_transfer[PostgreSQL]",
+      "seconds": "0.051",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_redis_sync",
+      "seconds": "0.008",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_backup[MySQL]",
+      "seconds": "0.297",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_backup[PostgreSQL]",
+      "seconds": "0.376",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_transaction[MySQL]",
+      "seconds": "0.052",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_transaction[PostgreSQL]",
+      "seconds": "0.017",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_changed_before_sync[MySQL]",
+      "seconds": "0.036",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_changed_before_sync[PostgreSQL]",
+      "seconds": "0.033",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_many_and_composite[MySQL]",
+      "seconds": "0.109",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_many_and_composite[PostgreSQL]",
+      "seconds": "0.150",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_redis_expiry",
+      "seconds": "0.009",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_schema[MySQL]",
+      "seconds": "0.073",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_schema[PostgreSQL]",
+      "seconds": "0.042",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_field_selection[MySQL]",
+      "seconds": "0.037",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_field_selection[PostgreSQL]",
+      "seconds": "0.041",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_mapping[MySQL]",
+      "seconds": "0.023",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_mapping[PostgreSQL]",
+      "seconds": "0.022",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_large_page_and_cancel_transfer[MySQL]",
+      "seconds": "8.858",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_large_page_and_cancel_transfer[PostgreSQL]",
+      "seconds": "3.767",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_member_pages[list]",
+      "seconds": "0.018",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_member_pages[set]",
+      "seconds": "0.016",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_member_pages[zset]",
+      "seconds": "0.022",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_member_pages[hash]",
+      "seconds": "0.018",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_member_pages[stream]",
+      "seconds": "0.025",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_mysql_password_encoding[test-only\\uff01]",
+      "seconds": "0.032",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_mysql_password_encoding[ \\u4e2d\\u6587\\xe9\\uff01 ]",
+      "seconds": "0.030",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_mysql_password_encoding[ascii!]",
+      "seconds": "0.021",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_db.test_mysql_visible_databases",
+      "seconds": "0.044",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_remote.test_metrics",
+      "seconds": "0.003",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ssh.test_auth",
+      "seconds": "0.281",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ssh.test_ssh_files",
+      "seconds": "0.130",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ssh.test_tunnel",
+      "seconds": "0.172",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ssh.test_key",
+      "seconds": "0.072",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ssh.test_agent",
+      "seconds": "0.160",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ssh.test_sql_tunnel[MySQL-JL_MY]",
+      "seconds": "0.171",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ssh.test_sql_tunnel[PostgreSQL-JL_PG]",
+      "seconds": "0.171",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_store.test_store",
+      "seconds": "0.012",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_store.test_import_tunnel_and_secret_exclusion",
+      "seconds": "0.006",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_store.test_tool_history",
+      "seconds": "0.020",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_windows",
+      "seconds": "1.138",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_task",
+      "seconds": "0.090",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_dbui[MySQL]",
+      "seconds": "0.330",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_dbui[PostgreSQL]",
+      "seconds": "0.244",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_redisui",
+      "seconds": "0.975",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_terminal_ui",
+      "seconds": "0.409",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_form",
+      "seconds": "0.023",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_cancel",
+      "seconds": "0.211",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_profile",
+      "seconds": "0.334",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_schedule_skip",
+      "seconds": "0.113",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_server_view",
+      "seconds": "0.330",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_grid_and_edit[MySQL]",
+      "seconds": "0.360",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_grid_and_edit[PostgreSQL]",
+      "seconds": "0.319",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_sftp_transfer",
+      "seconds": "0.410",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_current_sql",
+      "seconds": "0.001",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_left_tabs_and_header",
+      "seconds": "0.116",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_follow_shell",
+      "seconds": "0.840",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_shell_fallback",
+      "seconds": "0.365",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_recent_status",
+      "seconds": "1.268",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_connection_tabs[1]",
+      "seconds": "0.215",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_connection_tabs[2]",
+      "seconds": "0.201",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_remember_reconnect",
+      "seconds": "0.479",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_save_credentials",
+      "seconds": "0.116",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_no_save_on_cancel_or_failure",
+      "seconds": "0.099",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_database_form",
+      "seconds": "0.184",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_database_form_connection[MySQL]",
+      "seconds": "0.128",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_database_form_connection[PostgreSQL]",
+      "seconds": "0.129",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_database_form_connection[Redis]",
+      "seconds": "0.140",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_dialog_action_background[True]",
+      "seconds": "0.145",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_dialog_action_background[False]",
+      "seconds": "0.152",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_nested_dialog_background",
+      "seconds": "0.034",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_password_eye[SSH]",
+      "seconds": "0.130",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_password_eye[SSH \\u5bc6\\u94a5]",
+      "seconds": "0.110",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_password_eye[MySQL]",
+      "seconds": "0.115",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_password_eye[PostgreSQL]",
+      "seconds": "0.111",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_password_eye[Redis]",
+      "seconds": "0.110",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_backup_password_prompt[False]",
+      "seconds": "0.003",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_backup_password_prompt[True]",
+      "seconds": "0.002",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_mysql_catalog",
+      "seconds": "0.321",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_close_table_click[MySQL]",
+      "seconds": "0.384",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_close_table_click[PostgreSQL]",
+      "seconds": "0.408",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_quick_actions[MySQL]",
+      "seconds": "0.601",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_quick_actions[PostgreSQL]",
+      "seconds": "0.619",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_database_transfer_scope[MySQL]",
+      "seconds": "1.067",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_database_transfer_scope[PostgreSQL]",
+      "seconds": "1.058",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_tool_navigation",
+      "seconds": "0.425",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_redis_tools",
+      "seconds": "0.703",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_tool_batch_and_failure[MySQL]",
+      "seconds": "0.507",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_tool_batch_and_failure[PostgreSQL]",
+      "seconds": "0.729",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_recent_tunnel",
+      "seconds": "0.153",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_tunnel_picker_create",
+      "seconds": "0.192",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_tunnel_mysql_auth",
+      "seconds": "0.481",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_row_buttons[1]",
+      "seconds": "0.175",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_row_buttons[2]",
+      "seconds": "0.184",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_row_disconnect",
+      "seconds": "0.256",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_design_table[MySQL]",
+      "seconds": "0.829",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_design_table[PostgreSQL]",
+      "seconds": "0.897",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_tab_close_after_neighbor_removed[MySQL]",
+      "seconds": "0.538",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_tab_close_after_neighbor_removed[PostgreSQL]",
+      "seconds": "0.439",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_local_secret_restart_and_binding",
+      "seconds": "0.118",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_legacy_secret",
+      "seconds": "0.127",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_exit_connected_without_prompt",
+      "seconds": "0.107",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_exit_during_job[None]",
+      "seconds": "0.238",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_exit_during_job[0]",
+      "seconds": "0.243",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_exit_during_job[1]",
+      "seconds": "0.225",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_exit_during_job[2]",
+      "seconds": "0.228",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_sftp_panel",
+      "seconds": "0.616",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_redis_logical_databases",
+      "seconds": "0.712",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_redis_empty_default",
+      "seconds": "0.247",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_redis_details",
+      "seconds": "0.913",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_redis_member_types",
+      "seconds": "0.015",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_redis_bulk_close",
+      "seconds": "0.483",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_multi_table_workspace[MySQL]",
+      "seconds": "0.367",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_multi_table_workspace[PostgreSQL]",
+      "seconds": "0.486",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_brand_and_existing_data",
+      "seconds": "0.144",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_fanda_controls",
+      "seconds": "0.645",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_fanda_restart_and_restore",
+      "seconds": "0.537",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_fanda_query_switch[MySQL]",
+      "seconds": "1.166",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_fanda_query_switch[PostgreSQL]",
+      "seconds": "0.982",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_translation_resources",
+      "seconds": "0.001",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_sidebar_and_header",
+      "seconds": "0.327",
+      "result": "passed"
+    },
+    {
+      "name": "tests.test_ui.test_ssh_ansi_colors",
+      "seconds": "0.110",
+      "result": "passed"
+    }
+  ]
+}
