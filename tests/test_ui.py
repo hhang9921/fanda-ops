@@ -520,6 +520,16 @@ def test_remember_reconnect(localhost, win, app, monkeypatch):
     win.open_profile(p["id"])
     until(app, lambda: len(win.active) == 2)
     until(app, lambda: all(w.con.c and w.s for w in win.active.values()))
+    tabs = win.tabs[1]
+    original = tabs.widget(2)
+    monkeypatch.setattr("main.confirm", lambda _: True)
+    reconnect, close = session_actions(app, tabs, 2)
+    assert reconnect.text() == "重新连接"
+    reconnect.trigger()
+    until(app, lambda: tabs.widget(2) is not original and tabs.widget(2).con.c)
+    assert tabs.currentIndex() == 2 and len(win.active) == 2
+    session_actions(app, tabs, 2)[1].trigger()
+    assert len(win.active) == 1
 
 
 def test_save_credentials(win, app):
@@ -585,7 +595,7 @@ def test_database_form(win, app):
     w.name.setText("订单中心")
     w.user.setText("demo")
     capture(w, "数据库常规")
-    for current in range(3):
+    for current in range(4):
         w.kind.setCurrentIndex(current)
         w.kind.showPopup()
         app.processEvents()
@@ -594,8 +604,9 @@ def test_database_form(win, app):
             "MySQL",
             "PostgreSQL",
             "Redis",
+            "ClickHouse",
         ]
-        for i in range(3):
+        for i in range(4):
             assert (
                 view.viewport()
                 .rect()
@@ -801,7 +812,7 @@ def test_mysql_catalog(win, app):
     )
     d = DB(p)
     d.run("CREATE DATABASE shop")
-    d.run("CREATE DATABASE empty_store")
+
     d.run(
         "CREATE TABLE shop.orders (id INT PRIMARY KEY, title VARCHAR(40)) COMMENT='订单明细表'"
     )
@@ -811,6 +822,47 @@ def test_mysql_catalog(win, app):
     w = next(iter(win.active.values()))
     b = w.browser
     until(app, lambda: len(b.names) > 0)
+    from catalog import CreateDatabaseDialog
+
+    pos = b.tree.visualItemRect(b.root).center()
+    b.context_menu(b.tree, pos)
+    menu = QApplication.activePopupWidget()
+    action = menu.actions()[0]
+    assert action.text() == "新建数据库…"
+    menu.close()
+    action.trigger()
+    dialog = w.findChild(CreateDatabaseDialog)
+    until(app, lambda: dialog.collation.count() > 0)
+    assert not dialog.submit.isEnabled()
+    assert dialog.charset.currentText() == "utf8mb4"
+    assert dialog.collation.currentText() == "utf8mb4_unicode_ci"
+    app.processEvents()
+    for field in (dialog.charset, dialog.collation):
+        assert field.width() == dialog.name.width()
+        for i in range(field.count()):
+            assert (
+                field.fontMetrics().horizontalAdvance(field.itemText(i)) + 48
+                <= field.width()
+            )
+    dialog.charset.setCurrentText("latin1")
+    assert dialog.collation.currentText().startswith("latin1_")
+    dialog.charset.setCurrentText("utf8mb4")
+    dialog.name.setText("shop")
+    dialog.submit.click()
+    until(app, lambda: dialog.isEnabled() and dialog.note.isVisible())
+    assert "shop" in dialog.note.text()
+    dialog.name.setText("empty_store")
+    dialog.submit.click()
+    until(app, lambda: "empty_store" in b.nodes)
+    assert b.current == "empty_store"
+    assert (
+        d.run(
+            "SELECT DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA "
+            "WHERE SCHEMA_NAME='empty_store'"
+        )[1][0][0]
+        == "utf8mb4_unicode_ci"
+    )
+    b.select(b.root)
     assert {
         "empty_store",
         "shop",
@@ -2174,3 +2226,496 @@ def test_ssh_ansi_colors(app, monkeypatch):
         con.close()
         con.deleteLater()
         appearance.apply_theme("light")
+
+
+def test_clickhouse_form(win, app):
+    w = Profile(win, False)
+    w.show()
+    w.kind.setCurrentText("ClickHouse")
+    app.processEvents()
+    assert w.host.text() == "127.0.0.1" and w.port.text() == "8123"
+    assert w.name.text() == "本地 ClickHouse"
+    assert w.protocol.currentText() == "HTTP"
+    assert w.user.text() == w.ch_db.text() == "default"
+    assert w.ch_db.isVisible() and not w.pages.isTabVisible(4)
+    assert not w.password.text() and not w.remember.isChecked()
+    w.host.setText("ch.example.com")
+    w.host.editingFinished.emit()
+    assert w.tls.isChecked() and w.port.text() == "8443"
+    w.port.setText("18443")
+    w.ch_db.setText("analytics")
+    w.user.setText("reader")
+    w.go("save")
+    saved = win.store.profiles[w.p["id"]]
+    assert saved["tls"] and saved["db"] == "analytics"
+    edit_profile = Profile(win, False, saved)
+    assert edit_profile.protocol.currentText() == "HTTPS"
+    assert edit_profile.port.text() == "18443"
+    assert edit_profile.user.text() == "reader"
+    assert edit_profile.ch_db.text() == "analytics"
+    edit_profile.reject()
+
+
+def test_clickhouse_workspace(win, app, monkeypatch):
+    from clickhouse_ui import CreateTable
+
+    if not os.getenv("JL_CH"):
+        pytest.skip("需要临时 ClickHouse")
+    win.resize(1360, 900)
+    profile = Profile(win, False)
+    profile.show()
+    profile.kind.setCurrentText("ClickHouse")
+    profile.port.setText(os.environ["JL_CH"])
+    profile.go("test")
+    until(app, lambda: "连接成功" in profile.info.text())
+    capture(profile, "ClickHouse连接")
+    profile.go("open")
+    until(app, lambda: bool(win.active))
+    w = next(iter(win.active.values()))
+    b = w.browser
+    until(
+        app, lambda: "default" in b.nodes and b.last and "正在读取" not in b.note.text()
+    )
+    assert b.nodes["default"].childCount() == 3
+    b.new_table.click()
+    create = w.tabs.currentWidget()
+    assert isinstance(create, CreateTable)
+    create.name.setText("ops_events")
+    for i, (name, kind) in enumerate(
+        [("event_time", "DateTime"), ("device_id", "UInt64"), ("message", "String")]
+    ):
+        if i:
+            create.add_field()
+        create.fields.cellWidget(i, 0).setText(name)
+        create.fields.cellWidget(i, 1).setCurrentText(kind)
+    create.fields.cellWidget(0, 3).setText("now()")
+    create.fields.cellWidget(2, 4).setText("事件内容")
+    create.order_names = ["device_id", "event_time"]
+    create.partition.setCurrentIndex(1)
+    assert "PARTITION BY" in create.preview.toPlainText()
+    capture(win, "ClickHouse新建表")
+    create.submit.click()
+    obj = ("default", "ops_events")
+    until(app, lambda: b.details.obj == obj and b.details.fields.rowCount() == 3)
+    assert b.details.fields.item(2, 3).text() == "事件内容"
+    capture(win, "ClickHouse对象")
+    monkeypatch.setattr("database_ui.confirm", lambda *_: True)
+    w.query(
+        "INSERT INTO ops_events (device_id,message) SELECT number, concat('事件', toString(number)) FROM numbers(101)"
+    )
+    insert = w.tabs.currentWidget()
+    insert.tools.buttons["run"].click()
+    until(app, lambda: hasattr(insert.results, "values"))
+    w.query("SELECT count() AS total FROM ops_events", quick="test")
+    query = w.tabs.currentWidget()
+    until(app, lambda: query.results.rowCount() == 1)
+    assert query.results.item(0, 0).text() == "101"
+    capture(win, "ClickHouse查询")
+    query.selector.showPopup()
+    query.selector.hidePopup()
+    query.selector.setCurrentText("system")
+    assert query.database == "system" and insert.database == "default"
+    query.script.setPlainText("SELECT currentDatabase()")
+    query.tools.buttons["run"].click()
+    until(app, lambda: query.results.rowCount() == 1)
+    assert query.results.item(0, 0).text() == "system"
+    page = w.open_table(obj)
+    until(app, lambda: len(page.rows) == 100)
+    assert "commit" not in page.table_bar.buttons
+    page.apply_sort([("device_id", True)])
+    until(app, lambda: page.rows and int(page.rows[0][1]) == 100)
+    capture(win, "ClickHouse数据")
+    page.turn(1)
+    until(app, lambda: len(page.rows) == 1)
+    assert not page.table_bar.buttons["next"].isEnabled()
+    page.find_col.setCurrentText("message")
+    page.find_text.setText("事件99")
+    page.apply_filter()
+    until(app, lambda: len(page.rows) == 1)
+    assert int(page.rows[0][1]) == 99
+    w.close_pages([page, query, insert])
+    assert not w.tables
+    profile = Profile(win, False)
+    profile.show()
+    profile.kind.setCurrentText("ClickHouse")
+    profile.user.setText("reader")
+    profile.password.setText("demo")
+    profile.name.setText("只读测试")
+    profile.port.setText(os.environ["JL_CH"])
+    profile.go("open")
+    until(app, lambda: len(win.active) == 2)
+    readonly = list(win.active.values())[-1]
+    until(app, lambda: obj in readonly.browser.targets)
+    assert not readonly.browser.new_table.isEnabled()
+    assert readonly.d.readonly
+    until(app, lambda: readonly.browser.details.fields.rowCount() == 3)
+
+
+def test_clickhouse_design(win, app):
+    from clickhouse_db import ClickHouse
+    from clickhouse_design import ClickHouseDesign
+    from PySide6.QtTest import QTest
+
+    if not os.getenv("JL_CH"):
+        pytest.skip("需要临时 ClickHouse")
+    win.resize(1400, 900)
+    p = win.store.save(
+        dict(
+            id=uid(),
+            name="本地 ClickHouse",
+            kind="ClickHouse",
+            host="127.0.0.1",
+            port=int(os.environ["JL_CH"]),
+            user="default",
+            db="default",
+        )
+    )
+    db = ClickHouse(p)
+    obj = ("default", "visit_logs")
+    db.request(
+        """CREATE TABLE visit_logs (
+        event_time DateTime DEFAULT now(), app_id UInt64, user_ip String,
+        event_type LowCardinality(String) DEFAULT 'open', visits UInt32,
+        day Date MATERIALIZED toDate(event_time))
+        ENGINE=MergeTree PARTITION BY toYYYYMM(event_time) ORDER BY (app_id,event_time)"""
+    )
+    db.request(
+        "INSERT INTO visit_logs (app_id,user_ip,visits) VALUES (1,'192.0.2.1',5)"
+    )
+    win.attach(p, db)
+    pane = next(iter(win.active.values()))
+    b = pane.browser
+    until(app, lambda: obj in b.targets)
+    folder = b.nodes["default"].child(0)
+    folder.setExpanded(True)
+    node = next(
+        folder.child(i)
+        for i in range(folder.childCount())
+        if folder.child(i).data(0, Qt.UserRole) == obj
+    )
+    for view, item in [
+        (pane.tree, node),
+        (b.grid, b.grid.item(b.targets.index(obj), 0)),
+    ]:
+        pane.tabs.setCurrentWidget(b.page)
+        view.scrollToItem(item)
+        app.processEvents()
+        view.customContextMenuRequested.emit(view.visualItemRect(item).center())
+        menu = app.activePopupWidget()
+        assert [a.text() for a in menu.actions()][:3] == [
+            "打开表",
+            "设计表",
+            "查看建表 SQL",
+        ]
+        menu.actions()[1].trigger()
+        menu.close()
+        design = pane.tabs.currentWidget()
+        assert isinstance(design, ClickHouseDesign)
+        until(app, lambda: not design.busy)
+        assert design.snapshot, design.note.text()
+    assert pane.tabs.count() == 2
+    data = pane.open_table(obj)
+    until(app, lambda: data.rows)
+    data.structure()
+    assert pane.tabs.currentWidget() is design
+    fields = design.fields
+    assert fields.rowCount() == 6
+    for i in (0, 1, 5):
+        assert not fields.item(i, 0).flags() & Qt.ItemIsEditable
+    assert fields.item(3, 2).text() == "'open'"
+    fields.item(2, 0).setText("client_ip")
+    fields.item(2, 3).setText("地址")
+    design.preview()
+    assert not design.apply_button.isEnabled()
+    design.reset()
+    fields.item(2, 0).setText("client_ip")
+    design.add_field()
+    entry = fields.viewport().findChild(QLineEdit)
+    QTest.keyClicks(entry, "trace_id")
+    QTest.keyClick(entry, Qt.Key_Return)
+    app.processEvents()
+    fields.item(6, 3).setText("追踪编号")
+    fields.item(6, 2).setText("unknown")
+    fields.editItem(fields.item(4, 1))
+    select = next(x for x in fields.viewport().findChildren(QComboBox) if x.isVisible())
+    select.setCurrentText("UInt64")
+    QTest.keyClick(select, Qt.Key_Return)
+    app.processEvents()
+    assert fields.item(4, 1).text() == "UInt64"
+    design.comment.setPlainText("访问日志")
+    capture(win, "ClickHouse设计表")
+    design.preview()
+    assert design.apply_button.isEnabled(), design.sql.toPlainText()
+    assert len(db.columns(obj)) == 6
+    capture(win, "ClickHouse设计表预览")
+    design.apply_button.click()
+    until(app, lambda: not design.busy)
+    assert not design.dirty, design.note.text()
+    until(app, lambda: "trace_id" in data.cols and data.rows)
+    assert "client_ip" in data.cols and data.rows[0][-1] == "unknown"
+    assert fields.item(4, 1).text() == "UInt64"
+    assert design.comment.toPlainText() == "访问日志"
+    fields.item(3, 2).setText("网页")
+    fields.item(2, 3).setText("客户端 IP")
+    design.preview()
+    design.apply()
+    until(app, lambda: not design.busy)
+    assert not design.dirty, design.note.text()
+    assert fields.item(2, 3).text() == "客户端 IP"
+    assert fields.item(3, 2).text() == "'网页'"
+    fields.item(3, 2).setText("")
+    design.preview()
+    assert "REMOVE DEFAULT" in design.sql.toPlainText()
+    design.apply()
+    until(app, lambda: not design.busy)
+    assert not design.dirty and db.columns(obj)[3][2] == ""
+    fields.item(3, 2).setText("点击")
+    design.preview()
+    db.request("ALTER TABLE visit_logs ADD COLUMN outside UInt8")
+    design.apply()
+    until(app, lambda: not design.busy)
+    assert design.dirty and "结构已变化" in design.note.text()
+    assert db.columns(obj)[3][2] == ""
+    design.reset()
+    design.load()
+    until(app, lambda: not design.busy)
+    assert fields.rowCount() == 8
+    profile = win.store.save(dict(p, id=uid(), name="只读", readonly=True))
+    win.attach(profile, ClickHouse(profile))
+    reader = list(win.active.values())[-1].design_table(obj)
+    until(app, lambda: not reader.busy)
+    assert reader.snapshot and not reader.add_action.isEnabled()
+    assert not reader.fields.item(2, 0).flags() & Qt.ItemIsEditable
+    assert reader.comment.isReadOnly() and not reader.save_action.isEnabled()
+
+
+@pytest.mark.parametrize("kind", ["MySQL", "ClickHouse"])
+def test_drop_database(win, app, kind, monkeypatch):
+    from catalog import DropDatabaseDialog
+    from clickhouse_db import ClickHouse, ident
+    from db import DB
+
+    ch = kind == "ClickHouse"
+    port = os.getenv("JL_CH" if ch else "JL_MY")
+    if not port:
+        pytest.skip("需要临时数据库")
+    p = win.store.save(
+        dict(
+            id=uid(),
+            kind=kind,
+            name="本地 " + kind,
+            host="127.0.0.1",
+            port=int(port),
+            user="default" if ch else "root",
+            db="",
+        )
+    )
+    d = ClickHouse(p) if ch else DB(p)
+    name = "demo_test_" + uid()[:12]
+    if ch:
+        d.request("CREATE DATABASE " + ident(name))
+        d.request("CREATE TABLE " + ident(name) + ".events (id UInt64) ENGINE=Memory")
+    else:
+        d.create_database(name, "utf8mb4", "utf8mb4_unicode_ci")
+        d.run("CREATE TABLE " + d.q(name) + ".events (id INT)")
+    win.attach(p, d)
+    w = next(iter(win.active.values()))
+    b = w.browser
+    until(app, lambda: name in b.nodes)
+
+    def menu_for(view, item):
+        view.scrollToItem(item)
+        app.processEvents()
+        view.customContextMenuRequested.emit(view.visualItemRect(item).center())
+        menu = app.activePopupWidget()
+        assert isinstance(menu, QMenu)
+        return menu
+
+    def drop_action(menu):
+        return next(a for a in menu.actions() if a.text() == "删除数据库…")
+
+    for protected in (
+        ["default", "system", "INFORMATION_SCHEMA"]
+        if ch
+        else ["mysql", "information_schema", "sys", "performance_schema"]
+    ):
+        menu = menu_for(w.tree, b.nodes[protected])
+        assert not drop_action(menu).isEnabled()
+        menu.close()
+        with pytest.raises(ValueError, match="系统数据库"):
+            d.drop_database(protected)
+    with monkeypatch.context() as patch:
+        if ch:
+            patch.setattr(d, "readonly", True)
+        else:
+            patch.setitem(d.p, "readonly", True)
+        menu = menu_for(w.tree, b.nodes[name])
+        assert not drop_action(menu).isEnabled()
+        menu.close()
+        with pytest.raises(ValueError, match="只读"):
+            d.drop_database(name)
+    for node in [b.root, b.nodes[name].child(0)]:
+        b.nodes[name].setExpanded(True)
+        w.tree.scrollToItem(node)
+        app.processEvents()
+        w.tree.customContextMenuRequested.emit(w.tree.visualItemRect(node).center())
+        menu = app.activePopupWidget()
+        if menu:
+            assert all("删除数据库" not in a.text() for a in menu.actions())
+            menu.close()
+    if not ch:
+        d.tx("BEGIN")
+        menu = menu_for(w.tree, b.nodes[name])
+        assert not drop_action(menu).isEnabled()
+        menu.close()
+        with pytest.raises(ValueError, match="事务"):
+            d.drop_database(name)
+        d.tx("ROLLBACK")
+    b.browse(name)
+    until(app, lambda: (name, "events") in b.targets)
+    menu = menu_for(w.tree, b.nodes[name])
+    drop_action(menu).trigger()
+    menu.close()
+    app.processEvents()
+    dialog = app.activeModalWidget()
+    assert isinstance(dialog, DropDatabaseDialog)
+    assert not dialog.submit.isEnabled()
+    for wrong in [name.upper(), name + " ", name[:-1]]:
+        dialog.entry.setText(wrong)
+        assert not dialog.submit.isEnabled()
+        dialog.drop()
+    dialog.entry.setText(name)
+    assert dialog.submit.isEnabled()
+    capture(dialog, kind + "删除数据库确认")
+    dialog.reject()
+    assert name in d.databases()
+    w.query("SELECT 1", database=name)
+    with pytest.raises(ValueError, match="标签页"):
+        b.check_drop(name)
+    w.close_tab(w.tabs.currentIndex())
+    b.listing()
+    menu = menu_for(b.grid, b.grid.item(b.targets.index(name), 0))
+    drop_action(menu).trigger()
+    menu.close()
+    app.processEvents()
+    dialog = app.activeModalWidget()
+    assert isinstance(dialog, DropDatabaseDialog)
+    with monkeypatch.context() as patch:
+
+        def deny(target):
+            raise ValueError("DROP denied")
+
+        patch.setattr(d, "drop_database", deny)
+        dialog.entry.setText(name)
+        dialog.submit.click()
+        until(app, lambda: not dialog.busy)
+        assert "DROP denied" in dialog.note.text()
+        assert not dialog.submit.isEnabled() and not win.design_writes
+        assert name in d.databases() and name in b.nodes
+    dialog.entry.setText(name)
+    dialog.submit.click()
+    until(app, lambda: not win.design_writes and bool(b.nodes) and name not in b.nodes)
+    assert name not in d.databases() and b.current != name
+    assert ("default" if ch else "mysql") in b.nodes
+
+
+def test_background_tool_connections(win, app, pair, monkeypatch):
+    d, a, b = pair
+    db = d.p["db"] if d.pg else a[0]
+    src, dst = [
+        win.store.save(dict(d.p, id=uid(), name=name)) for name in ("来源", "目标")
+    ]
+    win.store.save(dict(d.p, id=uid(), name="只读", readonly=True))
+    win.nav(6)
+    page = win.stack.currentWidget()
+    assert not win.active
+    monkeypatch.setattr(win, "secret", lambda p: (None, False))
+    page.source.setCurrentText("来源")
+    page.source.activated.emit(page.source.currentIndex())
+    assert page.pending is None and not win.active
+    assert page.target.findText("只读") == -1
+    monkeypatch.setattr(win, "secret", lambda p: ("", False))
+    page.source.activated.emit(page.source.currentIndex())
+    until(app, lambda: page.left.findText(db) >= 0)
+    page.left.setCurrentText(db)
+    page.target.setCurrentText("目标")
+    page.target.activated.emit(page.target.currentIndex())
+    until(app, lambda: page.right.findText(db) >= 0)
+    page.right.setCurrentText(db)
+    assert len(win.active) == 2 and win.stack.currentWidget() is page
+    win.detach(2, page.pane(page.source))
+
+    def choose(title, fields, *args):
+        fields[0][1].setCurrentText(d.name(a))
+        fields[1][1].setCurrentText(d.name(b))
+        return True
+
+    monkeypatch.setattr("tools_ui.form", choose)
+    page.choose()
+    until(app, lambda: page.pairs)
+    assert page.pairs == [(a, b)] and len(win.active) == 2
+    for w in list(win.active.values()):
+        win.detach(2, w)
+    win.nav(6)
+    page.load(
+        dict(
+            endpoints=[[p["id"], p["rev"], db] for p in (src, dst)],
+            pairs=[(a, b)],
+            pattern="*",
+            exclude="",
+            strategy=0,
+        )
+    )
+    until(app, lambda: page.pairs)
+    assert (
+        page.pairs == [(a, b)]
+        and len(win.active) == 2
+        and win.stack.currentWidget() is page
+    )
+
+
+def session_actions(app, tabs, index):
+    bar = tabs.tabBar()
+    bar.customContextMenuRequested.emit(bar.tabRect(index).center())
+    menu = app.activePopupWidget()
+    actions = menu.actions()
+    menu.close()
+    return actions
+
+
+def test_database_session_menu(win, app, pair, monkeypatch):
+    from db import DB
+
+    d, _, _ = pair
+    p = win.store.save(dict(d.p, name="本地", id=uid()))
+    win.attach(p, DB(p))
+    win.attach(p, DB(p))
+    tabs = win.tabs[2]
+    first, second = tabs.widget(1), tabs.widget(2)
+    until(app, lambda: first.browser.names and second.browser.names)
+    monkeypatch.setattr("main.confirm", lambda _: True)
+    monkeypatch.setattr(win, "secret", lambda p: (None, False))
+    session_actions(app, tabs, 1)[0].trigger()
+    assert tabs.widget(1) is first and not first.reconnecting
+    first.d.close()
+    monkeypatch.setattr(win, "secret", lambda p: ("", False))
+    connect, close = session_actions(app, tabs, 1)
+    assert connect.text() == "连接" and close.text() == "关闭会话"
+    connect.trigger()
+    until(app, lambda: tabs.widget(1) is not first)
+    assert tabs.currentWidget() is second and len(win.active) == 2
+    assert win.session_live(tabs.widget(1))
+    session_actions(app, tabs, 1)[1].trigger()
+    assert tabs.widget(1) is second and len(win.active) == 1
+
+
+def test_redis_session_menu(win, app, red, monkeypatch):
+    p = win.store.save(dict(red.p, id=uid(), name="本地 Redis"))
+    win.attach(p, red.redis_at(7))
+    tabs = win.tabs[2]
+    old = tabs.widget(1)
+    monkeypatch.setattr("main.confirm", lambda _: True)
+    monkeypatch.setattr(win, "secret", lambda _: ("", False))
+    session_actions(app, tabs, 1)[0].trigger()
+    until(app, lambda: tabs.widget(1) is not old)
+    assert tabs.currentWidget().d.redis_index == 7 and len(win.active) == 1

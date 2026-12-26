@@ -101,4 +101,4 @@ with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
         )
     )
     os.environ.update(JL_MY=str(m), JL_RD=str(r))
-    sys.exit(sp.call(sys.argv[1:]))
+    sys.exit(sp.call([sys.executable, "tests/clickhouse_service.py", *sys.argv[1:]]))

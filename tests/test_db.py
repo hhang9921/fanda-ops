@@ -366,3 +366,169 @@ def test_mysql_visible_databases():
                 client.close()
     finally:
         admin.close()
+
+
+def test_create_database_guards(monkeypatch):
+    import threading
+
+    db = DB.__new__(DB)
+    db.pg = db.redis = db.manual = False
+    db.lock = threading.RLock()
+    db.p = {"readonly": True}
+    statements = []
+    monkeypatch.setattr(db, "run", statements.append)
+
+    def create(name="demo", charset="utf8mb4", collation="utf8mb4_unicode_ci"):
+        db.create_database(name, charset, collation)
+
+    with pytest.raises(ValueError, match="只读"):
+        create()
+    db.p["readonly"] = False
+    db.manual = True
+    with pytest.raises(ValueError, match="事务"):
+        create()
+    db.manual = False
+    for name in [" ", "x" * 65, "a/b", "a.b", "a\\b", "a\0b"]:
+        with pytest.raises(ValueError):
+            create(name)
+    with pytest.raises(ValueError):
+        create(charset="utf8mb4;")
+    with pytest.raises(ValueError):
+        create(collation="utf8mb4_bin --")
+    assert not statements
+    create("a`b")
+    assert statements == [
+        "CREATE DATABASE `a``b` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+    ]
+
+
+def test_clickhouse_ddl():
+    from clickhouse_db import create_sql
+
+    fields = [("d", "Date", False, "today()", ""), ("id", "UInt64", False, "", "设备")]
+    ddl = create_sql("a", "events", fields, ["id"], "d")
+    assert "PARTITION BY toYYYYMM(`d`)" in ddl
+    assert "ORDER BY (`id`)" in ddl
+    assert create_sql("a", "t", fields, [], "", True).endswith("ORDER BY tuple()")
+    for columns, order in [
+        (fields, []),
+        (fields, ["missing"]),
+        (fields, ["id", "id"]),
+        (fields * 2, ["id"]),
+        ([("id", "UInt64", True, "", "")], ["id"]),
+        ([("id", "String) ENGINE=Memory --", False, "", "")], ["id"]),
+    ]:
+        with pytest.raises(ValueError):
+            create_sql("default", "t", columns, order, "")
+
+
+def test_clickhouse_http():
+    from clickhouse_db import ClickHouse, create_sql, qualified
+    from concurrent.futures import ThreadPoolExecutor
+    from decimal import Decimal
+    import uuid
+
+    if not os.getenv("JL_CH"):
+        pytest.skip("需要临时 ClickHouse")
+    p = dict(
+        kind="ClickHouse",
+        host="127.0.0.1",
+        port=int(os.environ["JL_CH"]),
+        user="default",
+    )
+    d = ClickHouse(p)
+    other = "test_" + uuid.uuid4().hex[:10]
+    d.query_in("CREATE DATABASE " + other, "default")
+    obj = (other, "t`name")
+    ddl = create_sql(
+        *obj,
+        [
+            ("id", "UInt64", False, "", ""),
+            ("text", "String", False, "it's fine", "'中文"),
+        ],
+        ["id"],
+        ""
+    )
+    d.query_in(ddl, other)
+    with pytest.raises(ValueError, match="ALREADY_EXISTS"):
+        d.query_in(ddl, other)
+    d.query_in(
+        "INSERT INTO " + qualified(obj) + " (id) SELECT number FROM numbers(100)", other
+    )
+    assert d.columns(obj)[1][3] == "'中文"
+    assert len(d.page(obj, where=("text", "it's fine", "等于"))[1]) == 100
+    assert not d.page(obj, where=("text", "' OR 1=1 --", "等于"))[1]
+    assert len(d.query_in("SELECT number FROM numbers(3000)", other)[1]) == 1000
+    assert d.query_in("SELECT toDecimal64('1234.560',3), [1,2], NULL", other)[1][0] == [
+        Decimal("1234.560"),
+        [1, 2],
+        None,
+    ]
+    with ThreadPoolExecutor(2) as pool:
+        assert list(
+            pool.map(
+                lambda db: d.query_in("SELECT currentDatabase()", db)[1][0][0],
+                ["default", other],
+            )
+        ) == ["default", other]
+    with pytest.raises(ValueError):
+        d.query_in("SELECT 1; SELECT 2", other)
+    reader = ClickHouse(dict(p, user="reader"), "demo")
+    assert reader.readonly and reader.query_in("SELECT 1", other)[1] == [[1]]
+    with pytest.raises(ValueError, match="只读"):
+        reader.query_in(ddl, other)
+    reader.close()
+    ro = ClickHouse(dict(p, readonly=True))
+    assert ro.query_in("SELECT 1", other)[1] == [[1]]
+    with pytest.raises(ValueError, match="只读"):
+        ro.query_in(ddl, other)
+    with pytest.raises(ValueError, match="READONLY"):
+        ro.request("CREATE TABLE blocked (id UInt64) ENGINE=Memory", other)
+    ro.close()
+    d.close()
+    with pytest.raises(ValueError, match="关闭"):
+        d.databases()
+
+
+def test_clickhouse_tls_cancel():
+    import ssl
+    import uuid
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from clickhouse_db import ClickHouse
+
+    if not os.getenv("JL_CH_TLS"):
+        pytest.skip("需要临时 ClickHouse HTTPS")
+    profile = dict(
+        kind="ClickHouse",
+        host="127.0.0.1",
+        port=int(os.environ["JL_CH_TLS"]),
+        user="default",
+        tls=True,
+    )
+    with pytest.raises(ssl.SSLCertVerificationError):
+        ClickHouse(profile)
+    d = ClickHouse(dict(profile, ca=os.environ["JL_CH_CA"]))
+    query_id = uuid.uuid4().hex
+    with ThreadPoolExecutor(1) as pool:
+        task = pool.submit(
+            d.query_in,
+            "SELECT sleepEachRow(0.1) FROM numbers(50) SETTINGS max_block_size=1",
+            "default",
+            query_id,
+        )
+        for _ in range(50):
+            if d.request(
+                "SELECT query_id FROM system.processes WHERE query_id='"
+                + query_id
+                + "'"
+            )[1]:
+                break
+            time.sleep(0.02)
+        else:
+            raise AssertionError("Query did not start")
+        d.cancel(query_id)
+        with pytest.raises(ValueError, match="(?i)cancel"):
+            task.result(timeout=4)
+    assert d.query_in("SELECT 1", "default")[1] == [[1]]
+    d.close()

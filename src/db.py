@@ -133,6 +133,58 @@ class DB:
             sql = "SHOW DATABASES"
         return [r[0] for r in self.run(sql, limit=None)[1]]
 
+    def drop_blocker(self, name):
+        if self.pg or self.redis:
+            return "仅支持 MySQL"
+        if not name.strip() or len(name) > 64 or any(c in name for c in "./\\\0"):
+            return "数据库名无效"
+        if name.strip().casefold() in {
+            "mysql",
+            "sys",
+            "information_schema",
+            "performance_schema",
+        }:
+            return "不能删除系统数据库"
+        if self.p.get("readonly"):
+            return "只读连接"
+        if self.manual:
+            return "请先结束手动事务"
+
+    def drop_database(self, name):
+        with self.lock:
+            reason = self.drop_blocker(name)
+            if reason:
+                raise ValueError(reason)
+            self.run("DROP DATABASE " + self.q(name))
+
+    def mysql_collations(self):
+        rows = self.run(
+            """SELECT CHARACTER_SET_NAME, COLLATION_NAME
+               FROM information_schema.COLLATIONS
+               WHERE CHARACTER_SET_NAME IS NOT NULL
+               ORDER BY CHARACTER_SET_NAME, IS_DEFAULT DESC, COLLATION_NAME""",
+            limit=None,
+        )[1]
+        choices = {}
+        for charset, collation in rows:
+            choices.setdefault(charset, []).append(collation)
+        return choices
+
+    def create_database(self, name, charset, collation):
+        self.writable()
+        if self.pg or self.redis:
+            raise ValueError("仅支持 MySQL")
+        if not name.strip() or len(name) > 64 or any(c in name for c in "./\\\0"):
+            raise ValueError("数据库名无效")
+        if not all(re.fullmatch(r"[a-zA-Z0-9_]+", v) for v in (charset, collation)):
+            raise ValueError("字符集或排序规则无效")
+        with self.lock:
+            if self.manual:
+                raise ValueError("请先结束手动事务")
+            self.run(
+                f"CREATE DATABASE {self.q(name)} CHARACTER SET {charset} COLLATE {collation}"
+            )
+
     def catalog(self, db, group):
         if self.pg:
             return self.run(

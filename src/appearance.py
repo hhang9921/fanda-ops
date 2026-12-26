@@ -149,6 +149,10 @@ def stylesheet():
         + arrow
         + '")}'
     )
+    suffix = "-light" if theme == "light" else ""
+    for state in ("open", "closed"):
+        path = (ROOT / "icons" / f"tree-{state}{suffix}.svg").as_posix()
+        base += f'QTreeView#databaseTree::branch:has-children:{state} {{image:url("{path}")}}'
     return render(base)
 
 

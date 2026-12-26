@@ -5,6 +5,15 @@ from transfer import *
 from store import uid
 
 
+def export_csv(parent, values):
+    path = QFileDialog.getSaveFileName(parent, "导出已显示结果", "result.csv")[0]
+    if path:
+        with open(path, "w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f, quoting=csv.QUOTE_NOTNULL)
+            writer.writerow(values[0])
+            writer.writerows(values[1])
+
+
 def current_sql(text, offset):
     import sqlparse
 
@@ -42,6 +51,8 @@ class TablePage(QWidget):
         self.pane = pane
         self.app, self.p, self.d = pane.app, pane.p, pane.d
         self.obj = obj
+        self.ch = self.p["kind"] == "ClickHouse"
+        self.page_size = 100
         self.closed = False
         self.index = self.page_request = 0
         self.where = self.sort = None
@@ -52,7 +63,10 @@ class TablePage(QWidget):
         self.txlabel = label(
             "手动事务 · 整个连接" if self.d.manual else "自动提交", "muted"
         )
-        self.t.cellDoubleClicked.connect(lambda i, j: guard(self.modify, "编辑"))
+        if self.ch:
+            bind(self.txlabel, "只读预览")
+        else:
+            self.t.cellDoubleClicked.connect(lambda i, j: guard(self.modify, "编辑"))
         self.t.horizontalHeader().sectionClicked.connect(self.order)
         self.table_bar = self.table_tools()
         layout = QVBoxLayout(self)
@@ -69,30 +83,40 @@ class TablePage(QWidget):
     def table_tools(self):
         bar = self.pane.base_tools()
         bar.addSeparator()
-        self.commit_action = bar.tool("commit", "提交修改", self.submit)
-        self.undo_action = bar.tool("undo", "撤销上次修改", self.undo)
-        self.pending_changed()
-        bar.addSeparator()
-        for icon, mode in [
-            ("insert", "新增"),
-            ("square-pen", "编辑"),
-            ("remove", "删除"),
-        ]:
-            bar.tool(
-                icon, mode + "记录", lambda mode=mode: self.modify(mode)
-            ).setEnabled(not self.p.get("readonly"))
-        bar.addSeparator()
+        if not self.ch:
+            self.commit_action = bar.tool("commit", "提交修改", self.submit)
+            self.undo_action = bar.tool("undo", "撤销上次修改", self.undo)
+            self.pending_changed()
+            bar.addSeparator()
+            for icon, mode in [
+                ("insert", "新增"),
+                ("square-pen", "编辑"),
+                ("remove", "删除"),
+            ]:
+                bar.tool(
+                    icon, mode + "记录", lambda mode=mode: self.modify(mode)
+                ).setEnabled(not self.p.get("readonly"))
+            bar.addSeparator()
         self.filter_action = bar.tool("filter", "快速筛选", self.filter)
         self.filter_action.setCheckable(True)
         bar.tool("sort", "排序", self.sort_menu)
-        bar.tool("table", "表结构", self.structure)
+        bar.tool("table", "设计表" if self.ch else "表结构", self.structure)
         bar.tool("refresh-cw", "刷新数据", self.refresh)
         bar.addSeparator()
-        bar.tool("import", "导入数据", lambda: self.exchange(True)).setEnabled(
-            not self.p.get("readonly")
-        )
-        bar.tool("export", "导出数据", lambda: self.exchange(False))
-        bar.addSeparator()
+        if self.ch:
+            bar.tool("export", "导出已显示结果", self.export_page)
+            for icon in ("filter", "sort", "refresh-cw", "export"):
+                bar.buttons[icon].setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+            size = combo(["100", "200", "500"])
+            bind(size, "每页行数", "toolTip")
+            size.currentTextChanged.connect(self.resize_page)
+            bar.addWidget(size)
+        else:
+            bar.tool("import", "导入数据", lambda: self.exchange(True)).setEnabled(
+                not self.p.get("readonly")
+            )
+            bar.tool("export", "导出数据", lambda: self.exchange(False))
+            bar.addSeparator()
         bar.tool("previous", "上一页", lambda: self.turn(-1))
         bar.tool("next", "下一页", lambda: self.turn(1))
         self.find_col = combo([])
@@ -118,6 +142,14 @@ class TablePage(QWidget):
         self.find_bar.hide()
 
         return bar
+
+    def resize_page(self, value):
+        self.page_size = int(value)
+        self.index = 0
+        self.refresh()
+
+    def export_page(self):
+        export_csv(self, (self.cols, self.rows))
 
     def pending_changed(self):
         self.commit_action.setEnabled(bool(self.pending))
@@ -228,12 +260,17 @@ class TablePage(QWidget):
     def refresh(self):
         if not self.obj:
             return
+        if self.ch:
+            self.table_bar.buttons["next"].setEnabled(False)
+            self.table_bar.buttons["previous"].setEnabled(False)
+            bind(self.msg, "正在加载…")
         self.page_request += 1
         request = self.page_request
         obj = self.obj
         index = self.index
         order = self.sort
         where = self.where
+        size = self.page_size
         self.rows = []
         self.t.setRowCount(0)
 
@@ -248,6 +285,9 @@ class TablePage(QWidget):
             ):
                 return
             (self.cols, self.rows), self.keys = r
+            more = len(self.rows) > size if self.ch else len(self.rows) == size
+            if self.ch:
+                self.rows = self.rows[:size]
             fill(self.t, self.cols, self.rows, data_headers=True)
             if [
                 self.find_col.itemText(i) for i in range(self.find_col.count())
@@ -255,7 +295,19 @@ class TablePage(QWidget):
                 self.find_col.clear()
                 self.find_col.addItems(list(self.cols))
             self.table_bar.buttons["previous"].setEnabled(index > 0)
-            self.table_bar.buttons["next"].setEnabled(len(self.rows) == 100)
+            self.table_bar.buttons["next"].setEnabled(more)
+            if self.ch:
+                note = (
+                    tr("未排序，跨页结果可能变化")
+                    if not order
+                    else ", ".join(c + (" ↓" if desc else " ↑") for c, desc in order)
+                )
+                self.msg.setText(
+                    note
+                    + "    "
+                    + tr("第 {page} 页 · {n} 行", page=index + 1, n=len(self.rows))
+                )
+                return
             bind(
                 self.msg,
                 "{filter}第 {page} 页　 {n} 行　 ·　{key}{columns}",
@@ -267,17 +319,19 @@ class TablePage(QWidget):
                 _translate=["filter", "key"],
             )
 
-        work(
-            lambda: (self.d.page(obj, index, order=order, where=where), self.d.pk(obj)),
-            show,
-            lambda error: (
-                warn(error)
-                if not self.closed
-                and not self.pane.closed
-                and request == self.page_request
-                else None
-            ),
-        )
+        def failed(error):
+            if self.closed or self.pane.closed or request != self.page_request:
+                return
+            self.table_bar.buttons["previous"].setEnabled(index > 0)
+            bind(self.msg, "执行失败")
+            warn(error)
+
+        def read():
+            if self.ch:
+                return self.d.page(obj, index, size=size, order=order, where=where), []
+            return self.d.page(obj, index, order=order, where=where), self.d.pk(obj)
+
+        work(read, show, failed)
 
     def modify(self, mode):
         self.d.writable()
@@ -395,6 +449,11 @@ class Database(QWidget):
         self.obj = None
         self.tables = {}
         self.tree = QTreeWidget()
+        self.tree.setObjectName("databaseTree")
+        style(self.tree, """
+            QTreeWidget::item {padding:4px 1px}
+            QTreeWidget::item:selected {color:@accent;background:@tint}
+        """)
         self.tree.setHeaderHidden(True)
         self.tree.itemDoubleClicked.connect(lambda item, col: guard(self.open, item))
         self.search = edit("", "筛选对象" if not d.redis else "匹配模式，如 user:*")
@@ -425,16 +484,6 @@ class Database(QWidget):
             self.scan_next = btn("扫描下一批", self.more)
             self.tree.setExpandsOnDoubleClick(False)
             self.tree.setIndentation(17)
-            icons = (ROOT / "icons").as_posix()
-            style(
-                self.tree,
-                """
-                QTreeWidget::item {padding:4px 1px}
-                QTreeWidget::item:selected {background:@tint;color:@accent}
-                QTreeView::branch:has-children:closed {image:url("%s/tree-closed.svg")}
-                QTreeView::branch:has-children:open {image:url("%s/tree-open.svg")}
-            """ % (icons, icons),
-            )
             self.tree.itemExpanded.connect(self.choose_redis)
             self.tree.itemClicked.connect(self.choose_redis)
             create = btn("新建键", self.redis_create, "primary", "plus")
@@ -762,10 +811,15 @@ class Database(QWidget):
         sql = editor(text, self.app.store.prefs["font"])
         res = table()
         target = self.d
+        ch = self.p["kind"] == "ClickHouse"
+        running = None
         if target.redis:
             database = f"db{target.redis_index}"
         elif database is None:
-            database = self.browser.current
+            database = (
+                getattr(self.tabs.currentWidget(), "database", None) if ch else None
+            )
+            database = database or self.browser.current
         status = bind(
             label("", "muted"),
             "当前连接　{name} / {db}",
@@ -791,6 +845,22 @@ class Database(QWidget):
             words = set(
                 "SELECT UPDATE DELETE WHERE FROM ORDER GROUP INSERT INTO LIMIT COUNT JOIN INNER LEFT DISTINCT VALUES SET ALTER CREATE INDEX RETURNING EXPLAIN".split()
             )
+            if ch:
+                words.update(
+                    (
+                        "MergeTree",
+                        "PARTITION",
+                        "ENGINE",
+                        "PREWHERE",
+                        "FINAL",
+                        "toYYYYMM",
+                        "uniqExact",
+                        "currentDatabase",
+                    )
+                )
+                words.update(
+                    obj[1] for obj in self.browser.metadata if obj[0] == database
+                )
             if self.obj in self.tables:
                 words.update(self.tables[self.obj].cols)
             for i in range(self.tree.topLevelItemCount()):
@@ -809,7 +879,17 @@ class Database(QWidget):
             if action:
                 cursor.insertText(action.text())
 
+        def stop():
+            if not ch:
+                work(target.cancel)
+            elif running:
+                query_id = running
+                work(lambda: target.cancel(query_id))
+
         def execute(explain=False):
+            nonlocal running
+            if running:
+                return
             stmt = (
                 sql.textCursor().selectedText().replace("\u2029", "\n")
                 or sql.toPlainText()
@@ -833,15 +913,38 @@ class Database(QWidget):
                 and not confirm("在 " + self.p["name"] + " 执行？\n" + stmt[:450])
             ):
                 return
+            if ch:
+                running = uid()
+                query_id = running
+                res.clearContents()
+                res.setRowCount(0)
+                if hasattr(res, "values"):
+                    del res.values
+                selector.setEnabled(False)
             start = time.monotonic()
             bind(status, "执行中…")
 
             def done(r):
+                nonlocal running
+                running = None
                 if self.closed or self.tabs.indexOf(w) < 0:
                     return
+                if ch:
+                    selector.setEnabled(True)
                 heads, rows = r
                 res.values = r
+                if ch and not heads:
+                    res.setColumnCount(0)
+                    bind(
+                        status,
+                        "执行成功 · {ms} ms",
+                        ms=round((time.monotonic() - start) * 1000),
+                    )
+                    return
                 fill(res, heads, rows, data_headers=True)
+                if ch and len(heads) == 1 and len(rows) == 1:
+                    res.resizeRowsToContents()
+                    res.setRowHeight(0, min(res.rowHeight(0), 340))
                 bind(
                     status,
                     "返回 {n} 行 · {ms} ms　 查询最多显示 1000 行",
@@ -850,20 +953,23 @@ class Database(QWidget):
                 )
 
             def fail(e):
+                nonlocal running
+                running = None
                 if self.closed or self.tabs.indexOf(w) < 0:
                     return
+                if ch:
+                    selector.setEnabled(True)
                 bind(status, "执行失败")
                 warn(e)
 
-            work(
-                lambda: (
-                    (["结果"], [(target.command(stmt),)])
-                    if self.d.redis
-                    else self.d.query_in(stmt, database)
-                ),
-                done,
-                fail,
-            )
+            def run():
+                if target.redis:
+                    return ["结果"], [(target.command(stmt),)]
+                if ch:
+                    return target.query_in(stmt, database, query_id)
+                return target.query_in(stmt, database)
+
+            work(run, done, fail)
 
         def save():
             path = QFileDialog.getSaveFileName(self, "保存脚本", "query.sql")[0]
@@ -886,14 +992,9 @@ class Database(QWidget):
                 self.query(Path(path).read_text(), database=database)
 
         def export():
-            if not hasattr(res, "values"):
+            if not hasattr(res, "values") or not res.values[0]:
                 return
-            path = QFileDialog.getSaveFileName(self, "导出已显示结果", "result.csv")[0]
-            if path:
-                with open(path, "w", encoding="utf-8-sig", newline="") as f:
-                    w = csv.writer(f, quoting=csv.QUOTE_NOTNULL)
-                    w.writerow(res.values[0])
-                    w.writerows(res.values[1])
+            export_csv(self, res.values)
 
         def options():
             ops = QMenu(self)
@@ -906,6 +1007,8 @@ class Database(QWidget):
                 ("提交事务", lambda: tx("COMMIT")),
                 ("回滚", lambda: tx("ROLLBACK")),
             ]:
+                if ch and key in ("开始事务", "提交事务", "回滚"):
+                    continue
                 ops.addAction(tr(key), lambda checked=False, f=fn: guard(f))
             ops.exec(QCursor.pos())
 
@@ -914,7 +1017,7 @@ class Database(QWidget):
         else:
             tools = ToolStrip()
             tools.tool("run", "运行当前语句或选区", execute)
-            tools.tool("stop", "停止查询", lambda: work(self.d.cancel))
+            tools.tool("stop", "停止查询", stop)
             tools.addSeparator()
             tools.tool(
                 "new-query", "新建空白查询", lambda: self.query(database=database)
@@ -923,8 +1026,25 @@ class Database(QWidget):
             tools.tool("format", "格式化 SQL", fmt)
             tools.tool("plan", "执行计划", lambda: execute(True))
             tools.tool("export", "导出查询结果", export)
-            tools.tool("settings", "文件与事务", options)
-            tools.addWidget(label("  " + (database or "未选库"), "muted"))
+            tools.tool("settings", "文件" if ch else "文件与事务", options)
+            if ch:
+                from clickhouse_ui import DatabaseSelector
+
+                for icon, title in (
+                    ("run", "运行"),
+                    ("stop", "停止"),
+                    ("format", "格式化 SQL"),
+                    ("plan", "执行计划"),
+                ):
+                    button = tools.buttons[icon]
+                    button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+                    bind(button, title)
+                selector = DatabaseSelector(self.browser, database)
+                tools.addSeparator()
+                tools.addWidget(label("数据库", "muted"))
+                tools.addWidget(selector)
+            else:
+                tools.addWidget(label("  " + (database or "未选库"), "muted"))
         w = box(tools, (split(sql, res, vertical=True, sizes=[320, 360]), 1), status)
         w.script = sql
         w.tools = tools
@@ -946,6 +1066,32 @@ class Database(QWidget):
         self.tabs.add_closable(
             w, tr(kind) + " · " + (quick or database or tr("未选库"))
         )
+        if ch:
+
+            def switch_database(name):
+                nonlocal database
+                database = w.database = name
+                w.setProperty("queryTarget", quick or name)
+                self.tabs.setTabText(
+                    self.tabs.indexOf(w), tr(kind) + " · " + (quick or name)
+                )
+                bind(status, "当前连接　{name} / {db}", name=self.p["name"], db=name)
+                res.setRowCount(0)
+                res.setColumnCount(0)
+                if hasattr(res, "values"):
+                    del res.values
+
+            def show_value(i, j):
+                if not getattr(res, "values", None):
+                    return
+                value = editor(display(res.values[1][i][j]))
+                value.setReadOnly(True)
+                value.setMinimumHeight(280)
+                form("查看完整内容", [("", value)], "关闭", 720)
+
+            res.cellDoubleClicked.connect(show_value)
+            w.selector = selector
+            selector.currentTextChanged.connect(switch_database)
         self.tabs.setCurrentWidget(w)
         sql.setFocus()
         if quick:
@@ -959,7 +1105,12 @@ class Database(QWidget):
             if isinstance(page, TableDesign) and page.obj == tuple(obj):
                 self.tabs.setCurrentIndex(i)
                 return page
-        page = TableDesign(self, obj)
+        if self.p["kind"] == "ClickHouse":
+            from clickhouse_design import ClickHouseDesign
+
+            page = ClickHouseDesign(self, obj)
+        else:
+            page = TableDesign(self, obj)
         i = self.tabs.add_closable(
             page, page.title, appearance.icon("square-pen"), "关闭设计表"
         )

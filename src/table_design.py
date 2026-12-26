@@ -42,12 +42,14 @@ def field_row(r, keys):
 
 
 class TableDesign(QWidget):
+    sections = ("索引", "外键", "触发器", "检查", "选项")
+
     def __init__(self, pane, obj):
         super().__init__()
         self.pane, self.obj, self.db = pane, tuple(obj), pane.d
         self.database = pane.browser.current if self.db.pg else obj[0]
         self.table_name = self.db.name(obj)
-        self.title = "设计表 · " + ".".join(obj)
+        self.title = tr("设计表") + " · " + ".".join(obj)
         self.busy = self.dirty = False
         self.version = 0
         self.snapshot = None
@@ -87,7 +89,7 @@ class TableDesign(QWidget):
         self.fields.setSelectionBehavior(QAbstractItemView.SelectItems)
         self.pages.addTab(self.fields, "字段")
         self.extra = {}
-        for title in ["索引", "外键", "触发器", "检查", "选项"]:
+        for title in self.sections:
             t = table()
             self.extra[self.pages.addTab(t, title)] = t
         self.comment = QPlainTextEdit()
@@ -98,7 +100,7 @@ class TableDesign(QWidget):
         self.sql = editor()
         self.sql.setReadOnly(True)
         self.apply_button = btn("确认执行", self.apply, "primary")
-        self.pages.addTab(
+        self.preview_index = self.pages.addTab(
             box(
                 (self.sql, 1),
                 row(
@@ -139,7 +141,7 @@ class TableDesign(QWidget):
             return
         self.busy = True
         self.version += 1
-        self.note.setText("正在读取表结构…")
+        bind(self.note, "正在读取表结构…")
         self.pages.setEnabled(False)
         self.bar.setEnabled(False)
 
@@ -155,17 +157,23 @@ class TableDesign(QWidget):
                 return
             self.snapshot = result
             self.pages.setEnabled(True)
-            self.writable = not self.pane.p.get("readonly") and result[0][0][7] in (
-                "BASE TABLE",
-                "r",
-                "p",
-            )
+            self.writable = self.can_edit(result)
             self.comment.setReadOnly(not self.writable)
             self.add_action.setEnabled(self.writable)
             self.advanced_action.setEnabled(self.writable)
             self.reset()
 
-        work(lambda: snapshot(self.db, self.obj), ready, ready)
+        work(self.read_structure, ready, ready)
+
+    def read_structure(self):
+        return snapshot(self.db, self.obj)
+
+    def can_edit(self, result):
+        return not self.pane.p.get("readonly") and result[0][0][7] in (
+            "BASE TABLE",
+            "r",
+            "p",
+        )
 
     def reset(self):
         rows, keys = self.snapshot
@@ -340,15 +348,15 @@ class TableDesign(QWidget):
     def preview(self):
         if not self.busy and self.snapshot and self.pages.isEnabled():
             self.fields.setFocus()
-            if self.pages.currentIndex() == 7:
-                self.show_section(7)
+            if self.pages.currentIndex() == self.preview_index:
+                self.show_section(self.preview_index)
             else:
-                self.pages.setCurrentIndex(7)
+                self.pages.setCurrentIndex(self.preview_index)
 
     def show_section(self, index):
         if not self.snapshot or self.busy:
             return
-        if index == 7:
+        if index == self.preview_index:
             try:
                 self.review = self.statements()
                 self.sql.setPlainText(
@@ -381,7 +389,11 @@ class TableDesign(QWidget):
         self.pane.query("ALTER TABLE " + self.table_name + " ", database=self.database)
 
     def apply(self):
-        if self.busy or not self.review or self.pages.currentIndex() != 7:
+        if (
+            self.busy
+            or not self.review
+            or self.pages.currentIndex() != self.preview_index
+        ):
             return
         if (
             self.pane.app.jobs
@@ -399,16 +411,6 @@ class TableDesign(QWidget):
         self.discard.hide()
         self.note.setText("正在执行…")
         self.pane.app.design_writes += 1
-
-        def run():
-            with self.db.lock:
-                if self.db.manual or snapshot(self.db, self.obj) != self.snapshot:
-                    raise ValueError(
-                        "表结构或事务状态已变化，请撤销草稿并刷新后重新核对"
-                    )
-                with self.db.transaction() if self.db.pg else nullcontext():
-                    for stmt in sql:
-                        self.db.run(stmt)
 
         def done(result):
             self.pane.app.design_writes -= 1
@@ -435,9 +437,20 @@ class TableDesign(QWidget):
                 b.last = None
                 b.browse(name, focus=False)
             if self.obj in self.pane.tables:
-                self.pane.tables[self.obj].refresh()
+                self.refresh_data(self.pane.tables[self.obj])
 
-        work(run, done, done)
+        work(lambda: self.execute_changes(sql), done, done)
+
+    def execute_changes(self, sql):
+        with self.db.lock:
+            if self.db.manual or snapshot(self.db, self.obj) != self.snapshot:
+                raise ValueError("表结构或事务状态已变化，请撤销草稿并刷新后重新核对")
+            with self.db.transaction() if self.db.pg else nullcontext():
+                for stmt in sql:
+                    self.db.run(stmt)
+
+    def refresh_data(self, page):
+        page.refresh()
 
     def can_close(self):
         if self.busy:

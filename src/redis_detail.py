@@ -175,15 +175,10 @@ class RedisKey(QWidget):
         style(self.text, self.text.styleSheet() + "padding:14px;")
         self.text.textChanged.connect(self.changed)
         self.tree = QTreeWidget()
+        self.tree.setObjectName("databaseTree")
         self.tree.setHeaderHidden(True)
         self.tree.setWordWrap(True)
         self.tree.setIndentation(21)
-        icons = (ROOT / "icons").as_posix()
-        style(
-            self.tree,
-            'QTreeView::branch:has-children:closed {image:url("%s/tree-closed.svg")} QTreeView::branch:has-children:open {image:url("%s/tree-open.svg")}'
-            % (icons, icons),
-        )
         self.views = QStackedWidget()
         self.views.addWidget(self.text)
         self.views.addWidget(self.tree)

@@ -320,7 +320,7 @@ class Console(QPlainTextEdit):
             self.horizontalScrollBar().setValue(0)
         if c.closed and not c.recv_ready():
             self.poll.stop()
-            self.appendPlainText("连接已断开。请从服务器列表重新连接。")
+            self.appendPlainText("连接已断开。可右键单击顶部会话标签，选择“连接”。")
 
     def send(self, s):
         if self.c and not self.c.closed:

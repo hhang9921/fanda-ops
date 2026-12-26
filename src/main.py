@@ -43,7 +43,7 @@ class Profile(QDialog):
         )
         self.setMinimumWidth(550)
         self.kind = combo(
-            ["SSH"] if ssh else ["MySQL", "PostgreSQL", "Redis"], p.get("kind")
+            ["SSH"] if ssh else [kind for kind in PORTS if kind != "SSH"], p.get("kind")
         )
         self.kind.setEnabled("name" not in p)
         self.name = edit(p.get("name", ""))
@@ -148,10 +148,19 @@ class Profile(QDialog):
         general.addRow(label("数据库类型"), self.kind)
         general.addRow(label("连接名"), self.name)
         general.addRow(label("主机"), self.host)
+        self.protocol = combo(
+            ["HTTP", "HTTPS"], "HTTPS" if self.tls.isChecked() else "HTTP"
+        )
+        self.setup_dropdown(self.protocol, 140)
+        general.addRow(label("连接协议"), self.protocol)
         self.port.setFixedWidth(112)
         general.addRow(label("端口"), self.port)
         general.addRow(label("用户名"), self.user)
         general.addRow(label("密码"), self.password)
+        self.ch_db = edit(self.p.get("db") or "default")
+        self.ch_db.textEdited.connect(self.db.setText)
+        self.db.textEdited.connect(self.update_database)
+        general.addRow(label("默认数据库"), self.ch_db)
         bind(self.remember, "保存密码")
         bind(self.remember, "仅在本机加密保存，不随配置导出", "toolTip")
         general.addRow("", self.remember)
@@ -182,7 +191,46 @@ class Profile(QDialog):
         general.addRow("", self.route)
         self.tunnel.currentIndexChanged.connect(self.route_changed)
         self.route_changed()
+        self.protocol.currentTextChanged.connect(self.protocol_changed)
+        self.tls.toggled.connect(self.tls_changed)
+        self.host.editingFinished.connect(self.choose_protocol)
+        self.protocol_auto = "name" not in self.p
+        self.show_clickhouse(self.kind.currentText() == "ClickHouse")
         self.name.setFocus()
+
+    def show_clickhouse(self, enabled):
+        self.l.setRowVisible(self.protocol, enabled)
+        self.l.setRowVisible(self.ch_db, enabled)
+        self.pages.setTabVisible(4, not enabled)
+        if enabled:
+            self.db.setText(self.ch_db.text())
+
+    def update_database(self, value):
+        if self.kind.currentText() == "ClickHouse":
+            self.ch_db.setText(value)
+
+    def protocol_changed(self, value):
+        if self.kind.currentText() != "ClickHouse":
+            return
+        self.protocol_auto = False
+        self.tls.setChecked(value == "HTTPS")
+        if self.port.text() in ("8123", "8443"):
+            self.port.setText("8443" if value == "HTTPS" else "8123")
+
+    def tls_changed(self, checked):
+        if self.kind.currentText() == "ClickHouse":
+            self.protocol.setCurrentText("HTTPS" if checked else "HTTP")
+
+    def choose_protocol(self):
+        if self.kind.currentText() == "ClickHouse" and self.protocol_auto:
+            local = self.host.text().strip().lower() in (
+                "127.0.0.1",
+                "localhost",
+                "::1",
+            )
+            self.protocol.setCurrentText("HTTP" if local else "HTTPS")
+            self.protocol_changed(self.protocol.currentText())
+            self.protocol_auto = True
 
     def load_servers(self, selected):
         self.tunnel.blockSignals(True)
@@ -240,6 +288,7 @@ class Profile(QDialog):
             {
                 "MySQL": "留空即可浏览有权限的数据库。",
                 "PostgreSQL": "填写连接时使用的数据库名，例如 postgres。",
+                "ClickHouse": "留空时连接 default 库，与常规页同步。",
                 "Redis": "默认打开 db0，连接后列出所有非空逻辑库。",
             }[name],
         )
@@ -257,6 +306,21 @@ class Profile(QDialog):
         self.port.setText(str(PORTS[name]))
         self.db.setText({"Redis": "0", "PostgreSQL": "postgres"}.get(name, ""))
         self.password.clear()
+        ch = name == "ClickHouse"
+        if ch:
+            self.previous = self.name.text(), self.user.text(), self.tls.isChecked()
+            if not self.name.text():
+                self.name.setText(tr("本地 ClickHouse"))
+            self.user.setText("default")
+            self.protocol_auto = True
+            self.choose_protocol()
+        elif hasattr(self, "previous"):
+            title, user, tls = self.previous
+            del self.previous
+            self.name.setText(title)
+            self.user.setText(user)
+            self.tls.setChecked(tls)
+        self.show_clickhouse(ch)
 
     def pick(self):
         path = QFileDialog.getOpenFileName(self, "选择私钥")[0]
@@ -279,6 +343,8 @@ class Profile(QDialog):
 
     def go(self, how):
         self.password.eye.setChecked(False)
+        self.choose_protocol()
+        ch = self.kind.currentText() == "ClickHouse"
         p = dict(
             self.p,
             name=self.name.text().strip(),
@@ -289,8 +355,8 @@ class Profile(QDialog):
             user=self.user.text().strip(),
             key=self.key.text(),
             auth="密码" if self.auth.currentIndex() == 0 else self.auth.currentData(),
-            db=self.db.text(),
-            tunnel=self.tunnel.currentData(),
+            db=(self.ch_db.text().strip() or "default") if ch else self.db.text(),
+            tunnel=None if ch else self.tunnel.currentData(),
             readonly=self.readonly.isChecked(),
             monitor=self.monitor.isChecked(),
             tls=self.tls.isChecked(),
@@ -326,6 +392,15 @@ class Profile(QDialog):
             self.setEnabled(True)
             if how == "test":
                 conn.close()
+                if ch:
+                    self.info.setText(
+                        tr("连接成功")
+                        + "  ·  ClickHouse "
+                        + conn.version
+                        + "  /  "
+                        + conn.database
+                    )
+                    return
                 self.info.setText(
                     "SSH 隧道及数据库连接成功，已断开。"
                     if p["tunnel"]
@@ -426,6 +501,8 @@ def session_live(w):
     if w.p["kind"] == "SSH":
         return w.t.is_active() and (w.con.c is None or not w.con.c.closed)
     d = w.d
+    if w.p["kind"] == "ClickHouse":
+        return not d.closed
     if d.ssh and not d.ssh.is_active():
         return False
     if d.pg:
@@ -646,6 +723,11 @@ class Main(appearance.Frame):
             )
             self.tabs[i] = tabs
             tabs.tabCloseRequested.connect(lambda j, i=i: guard(self.close_tab, i, j))
+            bar = tabs.tabBar()
+            bar.setContextMenuPolicy(Qt.CustomContextMenu)
+            bar.customContextMenuRequested.connect(
+                lambda pos: self.session_menu(i, pos)
+            )
             tabs.addTab(self.listpage(i), "")
             i18n.tab(tabs, 0, "服务器列表" if i == 1 else "数据库连接")
             page = tabs
@@ -1029,6 +1111,8 @@ class Main(appearance.Frame):
         from db import DB
 
         ssh = self.store.profiles.get(p.get("tunnel"))
+        if p["kind"] == "ClickHouse" and p.get("tunnel"):
+            raise ValueError("ClickHouse 暂不支持 SSH 隧道")
         if p.get("tunnel") and not ssh:
             raise ValueError("SSH 配置不存在")
         extra, save_tunnel = self.secret(ssh) if ssh else ("", False)
@@ -1039,6 +1123,10 @@ class Main(appearance.Frame):
         def connect():
             if p["kind"] == "SSH":
                 return connect_ssh(p, secret, self.store)
+            if p["kind"] == "ClickHouse":
+                from clickhouse_db import ClickHouse
+
+                return ClickHouse(p, secret)
             transport = connect_ssh(ssh, extra, self.store) if ssh else None
             try:
                 return DB(p, secret, transport)
@@ -1061,11 +1149,13 @@ class Main(appearance.Frame):
                 raise
 
         def connected(conn):
+            self.statusBar().clearMessage()
             if save_tunnel and extra:
                 self.update_secret(ssh, extra)
             done(conn)
 
         def error(e):
+            self.statusBar().clearMessage()
             if isinstance(e, HostCheck):
                 if confirm(
                     "首次连接，请通过可信渠道核对主机指纹。\n"
@@ -1083,19 +1173,30 @@ class Main(appearance.Frame):
 
     def open_profile(self, k, query=False, database=None):
         p = self.store.profiles[k]
-        s, remember = self.secret(p)
-        if s is None:
+        target = dict(p, db=database) if database is not None else p
+        self.connect_profile(p, target, lambda conn: self.attach(target, conn, query))
+
+    def connect_profile(self, p, target, done, fail=None):
+        secret, remember = self.secret(p)
+        if secret is None:
+            if fail is not None:
+                fail(None)
             return
 
         def connected(conn):
-            if remember and s:
-                self.update_secret(p, s)
-            self.attach(target, conn, query)
+            if remember and secret:
+                self.update_secret(p, secret)
+            done(conn)
 
-        target = dict(p, db=database) if database is not None else p
-        self.dial(target, s, connected)
+        if fail is None:
+            self.dial(target, secret, connected)
+        else:
+            try:
+                self.dial(target, secret, connected, fail)
+            except Exception as exc:
+                fail(exc)
 
-    def attach(self, p, conn, query=False):
+    def attach(self, p, conn, query=False, *, background=False):
         if not self.isVisible():
             conn.close()
             return
@@ -1109,12 +1210,19 @@ class Main(appearance.Frame):
 
             w = Database(self, p, conn)
         self.prepare(i)
-        self.active[uid()] = w
+        key = uid()
+        self.active[key] = w
         self.store.recent(p["id"])
+        previous = self.tabs[i].currentWidget()
         self.tabs[i].add_session(w)
-        self.nav(i)
+        if background:
+            self.tabs[i].setCurrentWidget(previous)
+            self.redraw()
+        else:
+            self.nav(i)
         if query and i == 2:
             w.query()
+        return key
 
     def jump(self, k):
         w = self.active[k]
@@ -1122,14 +1230,75 @@ class Main(appearance.Frame):
         self.tabs[i].setCurrentWidget(w)
         self.nav(i)
 
+    def session_menu(self, i, pos):
+        tabs = self.tabs[i]
+        bar = tabs.tabBar()
+        j = bar.tabAt(pos)
+        if j <= 0:
+            return
+        w = tabs.widget(j)
+        menu = QMenu(bar)
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        action = menu.addAction(tr("重新连接" if session_live(w) else "连接"))
+        action.setEnabled(not getattr(w, "reconnecting", False))
+        action.triggered.connect(lambda: guard(self.reconnect_session, i, w))
+        menu.addAction(
+            tr("关闭会话"), lambda: guard(self.close_tab, i, tabs.indexOf(w))
+        )
+        menu.popup(bar.mapToGlobal(pos))
+
+    def reconnect_session(self, i, w):
+        if w.closed or getattr(w, "reconnecting", False):
+            return
+        if self.jobs or self.design_writes:
+            raise ValueError("有任务正在使用连接，请先完成或取消任务")
+        p = self.store.profiles.get(w.p["id"], w.p)
+        if p.get("rev") != w.p.get("rev"):
+            raise ValueError("配置已更新，请重新打开")
+        if not confirm("重新连接将替换当前会话，未保存的输入和事务可能丢失。继续？"):
+            return
+        target = w.p
+        if p["kind"] == "Redis":
+            target = dict(p, db=str(w.d.redis_index))
+
+        def failed(error):
+            w.reconnecting = False
+            if error:
+                warn(error)
+
+        def connected(conn):
+            w.reconnecting = False
+            if self.exiting or w.closed or not self.isVisible():
+                conn.close()
+                return
+            if self.jobs or self.design_writes:
+                conn.close()
+                raise ValueError("有任务正在使用连接，请先完成或取消任务")
+            tabs = self.tabs[i]
+            position = tabs.indexOf(w)
+            selected = tabs.currentWidget() is w
+            key = self.attach(target, conn, background=True)
+            replacement = self.active[key]
+            self.detach(i, w)
+            tabs.tabBar().moveTab(tabs.indexOf(replacement), position)
+            if selected:
+                tabs.setCurrentWidget(replacement)
+            self.update_recent_status()
+
+        w.reconnecting = True
+        self.connect_profile(p, target, connected, failed)
+
     def close_tab(self, i, j):
         if j <= 0:
             return
         if self.jobs or self.design_writes:
             raise ValueError("有任务正在使用连接，请先完成或取消任务")
-        if not confirm("断开此会话？未保存的输入和事务可能丢失。"):
+        w = self.tabs[i].widget(j)
+        if not w or not confirm("断开此会话？未保存的输入和事务可能丢失。"):
             return
-        self.detach(i, self.tabs[i].widget(j))
+        if w.closed:
+            return
+        self.detach(i, w)
         self.redraw()
 
     def detach(self, i, w):
@@ -1712,7 +1881,7 @@ class Main(appearance.Frame):
         ds = [
             x
             for x in self.active.values()
-            if x.p["kind"] != "SSH" and (x.obj or x.d.redis)
+            if x.p["kind"] not in ("SSH", "ClickHouse") and (x.obj or x.d.redis)
         ]
         if len(ds) < 2:
             raise ValueError("请先打开两个数据库会话并选表")
@@ -1767,7 +1936,9 @@ class Main(appearance.Frame):
             s["last"] = str(now.date())
             self.store.put("plans", k, s)
             active = {
-                w.p["id"]: w for w in self.active.values() if w.p["kind"] != "SSH"
+                w.p["id"]: w
+                for w in self.active.values()
+                if w.p["kind"] not in ("SSH", "ClickHouse")
             }
             a, b = active.get(s["src"]), active.get(s["dst"])
             if (
@@ -1873,7 +2044,7 @@ def main():
     window = Main(Store(root))
     window.show()
     if "--smoke-test" in sys.argv:
-        import paramiko, pyte, redis, pymysql, psycopg, sqlparse
+        import paramiko, pyte, redis, pymysql, psycopg, sqlparse, clickhouse_db
         from remote import lib
         from database_ui import Database
         from terminal import Terminal

@@ -166,7 +166,7 @@ def homepage(w):
             (
                 card(
                     "新建数据库连接",
-                    "MySQL · PostgreSQL · Redis",
+                    "MySQL · PostgreSQL · Redis · ClickHouse",
                     "database",
                     lambda: w.profile(2),
                 ),

@@ -8,7 +8,13 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 STORAGE_NAME = "极链云枢"
 APP = "帆搭运维"
 CHOICES = {"theme": ("light", "dark"), "language": ("zh-CN", "en-US")}
-PORTS = {"SSH": 22, "MySQL": 3306, "PostgreSQL": 5432, "Redis": 6379}
+PORTS = {
+    "SSH": 22,
+    "MySQL": 3306,
+    "PostgreSQL": 5432,
+    "Redis": 6379,
+    "ClickHouse": 8123,
+}
 FIELDS = set(
     "id name kind host port user auth key group db tunnel tls ca readonly monitor".split()
 )
