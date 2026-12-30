@@ -3,8 +3,11 @@
 from PySide6.QtCore import QDate, QSignalBlocker
 import time
 from ui import *
+from sql_picker import SqlPicker
+from transfer_wizard import TransferWizard
+from transfer_progress import TransferDetails, active_transfer
 from store import uid
-from workbench import TOOLS, ICONS, icon, listing
+from workbench import TOOLS, ICONS, icon, listing, database_route
 
 
 class ToolPage(QWidget):
@@ -25,8 +28,11 @@ class ToolPage(QWidget):
             bind(c, "请选择", "placeholderText")
         self.source.currentIndexChanged.connect(self.source_changed)
         self.target.currentIndexChanged.connect(self.target_changed)
-        for selector in (self.source, self.target):
-            selector.activated.connect(lambda: guard(self.ensure_ready))
+        self.sql = SqlPicker(self)
+        for side in (self.sql.left, self.sql.right):
+            side.selector.activated.connect(
+                lambda _, side=side: guard(self.connect_side, side)
+            )
         self.left.currentIndexChanged.connect(self.reset_objects)
         self.right.currentIndexChanged.connect(self.reset_objects)
         self.objects = btn("选择对象", self.choose)
@@ -49,6 +55,10 @@ class ToolPage(QWidget):
         self.note = label("", "muted")
         self.action = btn(
             ["下一步  →", "预览差异  →", "比对结构  →"][mode], self.start, "primary"
+        )
+        style(
+            self.action,
+            "QPushButton#primary:disabled{background:@tint;color:@muted;border-color:@line}",
         )
         self.db_link = btn("打开数据库连接", self.open_connections, "flat", "database")
         self.redis_fields.hide()
@@ -91,7 +101,12 @@ class ToolPage(QWidget):
             39,
         )
         self.history.cellClicked.connect(
-            lambda i, j: guard(self.details, i) if j == len(self.headers) - 1 else None
+            lambda i, j: (
+                guard(self.details, i)
+                if j == len(self.headers) - 1
+                or (self.mode == 0 and self.records[i]["state"] == "运行中")
+                else None
+            )
         )
         self.history.cellDoubleClicked.connect(
             lambda i, j: guard(self.details, i) if j != len(self.headers) - 1 else None
@@ -104,12 +119,27 @@ class ToolPage(QWidget):
         symbol.setPixmap(icon(ICONS[mode]).pixmap(30, 30))
         arrow = label("→", "brand")
         style(arrow, "color:@accent")
+        self.routes = [label("", "muted"), label("", "muted")]
+        for route in self.routes:
+            route.setWordWrap(True)
+        self.strategy_row = row(
+            label(["冲突处理", "同步策略", "比对范围"][mode]), (self.strategy, 1)
+        )
         panel = box(
             row(
                 (
                     box(
                         label("来源数据库", "title"),
-                        row((self.source, 1), (self.left, 1)),
+                        (
+                            box(
+                                row(label("连接"), (self.source, 1)),
+                                row(label("数据库"), (self.left, 1)),
+                            )
+                            if mode == 0
+                            else row((self.source, 1), (self.left, 1))
+                        ),
+                        self.routes[0],
+                        self.sql.left.widget,
                     ),
                     1,
                 ),
@@ -117,7 +147,16 @@ class ToolPage(QWidget):
                 (
                     box(
                         label("目标数据库", "title"),
-                        row((self.target, 1), (self.right, 1)),
+                        (
+                            box(
+                                row(label("连接"), (self.target, 1)),
+                                row(label("数据库"), (self.right, 1)),
+                            )
+                            if mode == 0
+                            else row((self.target, 1), (self.right, 1))
+                        ),
+                        self.routes[1],
+                        self.sql.right.widget,
                     ),
                     1,
                 ),
@@ -126,13 +165,7 @@ class ToolPage(QWidget):
             row(
                 (self.fields, 1),
                 (self.redis_fields, 1),
-                (
-                    row(
-                        label(["冲突处理", "同步策略", "比对范围"][mode]),
-                        (self.strategy, 1),
-                    ),
-                    1,
-                ),
+                (self.strategy_row, 1),
                 gap=56,
             ),
             row(self.note, self.db_link, None, btn("保存方案", self.save), self.action),
@@ -171,7 +204,14 @@ class ToolPage(QWidget):
         )
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(body)
+        if mode == 0:
+            self.wizard = TransferWizard(self, body)
+            layout.addWidget(self.wizard.steps)
+            self.live_timer = QTimer(self)
+            self.live_timer.timeout.connect(self.update_running)
+            self.live_timer.start(500)
+        else:
+            layout.addWidget(body)
 
     def open_connections(self):
         self.app.nav(2)
@@ -180,10 +220,22 @@ class ToolPage(QWidget):
     def pane(self, selector):
         return self.app.active.get(self.links.get(selector.currentData()))
 
+    def connect_side(self, side):
+        if self.sql.enabled():
+            side.load(side.database.currentText())
+        else:
+            self.ensure_ready()
+
+    def hideEvent(self, event):
+        self.sql.left.release()
+        self.sql.right.release()
+        super().hideEvent(event)
+
     def redis(self):
         return self.profiles.get(self.source.currentData(), {}).get("kind") == "Redis"
 
     def populate(self, selector, selected=None, source=None):
+        profiles = self.app.store.profiles
         with QSignalBlocker(selector):
             selector.clear()
             first = -1
@@ -197,14 +249,32 @@ class ToolPage(QWidget):
                 selector.addItem(icon("database"), p["name"], key)
                 index = selector.count() - 1
                 selector.setItemData(
-                    index, p["host"] + " · " + p["kind"], Qt.ToolTipRole
+                    index,
+                    p["host"] + " · " + p["kind"] + " · " + database_route(p, profiles),
+                    Qt.ToolTipRole,
                 )
                 if key in self.links and first < 0:
                     first = index
+            # A single SQL profile can supply two distinct databases.
+            if source is not None:
+                p = self.profiles[source]
+                if self.sql.enabled() and not p.get("readonly"):
+                    selector.addItem(icon("database"), p["name"], source)
+                    selector.setItemData(
+                        selector.count() - 1,
+                        p["host"]
+                        + " · "
+                        + p["kind"]
+                        + " · "
+                        + database_route(p, profiles),
+                        Qt.ToolTipRole,
+                    )
             index = selector.findData(selected)
             selector.setCurrentIndex(index if index >= 0 else first)
 
     def activate(self, current=None, database=None):
+        if self.mode == 0:
+            self.wizard.reset()
         self.set_pending(None)
         old = self.scope()
         pairs = self.pairs
@@ -220,7 +290,11 @@ class ToolPage(QWidget):
             if w.p["kind"] in kinds and self.app.session_live(w):
                 key = f'{w.p["id"]}:{w.p.get("rev")}'
                 if key in self.profiles:
-                    key = k
+                    if w.d.pg or (self.mode == 0 and not w.d.redis):
+                        if w is not current:
+                            continue
+                    else:
+                        key = k
                 self.profiles[key] = w.p
                 self.links[key] = k
                 if w is current:
@@ -230,14 +304,21 @@ class ToolPage(QWidget):
                 self.profiles.setdefault(f'{p["id"]}:{p.get("rev")}', p)
         self.populate(self.source, selected)
         same = self.source.currentData() == old[0]
-        self.source_changed(target=old[2] if same else None)
-        if same:
-            self.left.setCurrentText(old[1])
-            self.right.setCurrentText(old[3])
-        if database:
-            self.left.setCurrentText(database)
-        if old == self.scope():
-            self.pairs = pairs
+        if self.sql.enabled() and current and current.d.pg:
+            database = database or current.d.raw.info.dbname
+        self.source_changed(
+            target=old[2] if same else None,
+            left=database or (old[1] if same else ""),
+            right=old[3] if same else "",
+        )
+        if not self.sql.enabled():
+            if same:
+                self.left.setCurrentText(old[1])
+                self.right.setCurrentText(old[3])
+            if database:
+                self.left.setCurrentText(database)
+            if old == self.scope():
+                self.pairs = pairs
         self.reset_label()
         self.hint()
         self.reset_history()
@@ -256,31 +337,52 @@ class ToolPage(QWidget):
             if w.d.redis:
                 c.addItem(f"db{w.d.redis_index}")
             else:
-                c.addItems(
-                    [w.browser.current]
-                    if w.d.pg
-                    else (names if names is not None else w.browser.names)
-                )
-                c.setCurrentText(w.browser.current)
+                c.addItems(names if names is not None else w.browser.names)
+                c.setCurrentText(w.d.raw.info.dbname if w.d.pg else w.browser.current)
             if c.currentIndex() < 0:
                 c.setCurrentIndex(0)
 
-    def source_changed(self, *, target=None):
-        self.databases(self.pane(self.source), self.left)
+    def populate_databases(self, side, preferred=""):
+        side.widget.setVisible(self.sql.enabled())
+        side.release()
+        if self.sql.enabled():
+            with QSignalBlocker(side.database):
+                side.database.clear()
+            side.load(preferred, prompt=False)
+        else:
+            self.databases(self.pane(side.selector), side.database)
+
+    def source_changed(self, *, target=None, left="", right=""):
+        self.populate_databases(self.sql.left, left)
         if self.source.currentData() is None:
             self.target.clear()
         else:
             self.populate(self.target, target, self.source.currentData())
-        self.fields.setVisible(not self.redis())
+        self.fields.setVisible(not self.redis() and not self.sql.enabled())
         self.redis_fields.setVisible(self.redis())
+        self.strategy_row.setVisible(self.mode != 0 or not self.sql.enabled())
         if self.mode == 1:
             self.strategy.model().item(2).setEnabled(not self.redis())
             if self.redis() and self.strategy.currentIndex() == 2:
                 self.strategy.setCurrentIndex(0)
-        self.target_changed()
+        self.target_changed(
+            preferred=right if target == self.target.currentData() else ""
+        )
 
-    def target_changed(self):
-        self.databases(self.pane(self.target), self.right)
+    def update_routes(self):
+        profiles = self.app.store.profiles
+        for side, label_ in zip((self.sql.left, self.sql.right), self.routes):
+            p = self.profiles.get(side.selector.currentData())
+            label_.setVisible(bool(p))
+            if p:
+                w = side.session if self.sql.enabled() else self.pane(side.selector)
+                method = database_route(p, profiles, w)
+                label_.setText(f'{p["kind"]}  ·  {method}  →  {p["host"]}:{p["port"]}')
+                label_.setToolTip(label_.text())
+
+    def target_changed(self, *, preferred=""):
+        self.populate_databases(self.sql.right, preferred)
+        self.update_routes()
         self.reset_objects()
         self.hint()
 
@@ -292,6 +394,29 @@ class ToolPage(QWidget):
 
     def ensure_ready(self, resume=None, wanted=None):
         """Resolve the selected sessions in order, keeping authentication dialogs serial."""
+        if self.sql.enabled():
+            if wanted:
+                left, right = self.sql.left, self.sql.right
+                target_request = right.request
+                target_key = self.target.currentData()
+
+                def load_target():
+                    if (
+                        right.request is not target_request
+                        or self.target.currentData() != target_key
+                    ):
+                        return
+                    source_request = left.request
+
+                    def restore():
+                        if resume and left.request is source_request:
+                            resume()
+
+                    right.load(wanted[1], done=restore)
+
+                left.load(wanted[0], done=load_target)
+                return False
+            return bool(self.sql.left.session and self.sql.right.session)
         if self.pending is not None:
             return False
         if resume and (
@@ -351,7 +476,7 @@ class ToolPage(QWidget):
                 step(index + 1)
 
             def refresh():
-                if not w.d.pg and not w.d.redis and not w.browser.names:
+                if not w.d.redis and not w.browser.names:
                     work(w.d.databases, loaded, fail)
                 else:
                     loaded()
@@ -362,8 +487,6 @@ class ToolPage(QWidget):
             if not saved or saved.get("rev") != p.get("rev"):
                 return fail(tr("配置已更新，请重新打开"))
             target = saved
-            if name and p["kind"] == "PostgreSQL":
-                target = dict(saved, db=name)
             if name and p["kind"] == "Redis":
                 target = dict(saved, db=name.removeprefix("db"))
 
@@ -383,7 +506,15 @@ class ToolPage(QWidget):
 
     def hint(self):
         ready = bool(self.left.currentText() and self.right.currentText())
-        self.db_link.setVisible(not ready and self.pending is None)
+        if self.sql.enabled():
+            ready = bool(
+                self.sql.left.session
+                and self.sql.right.session
+                and (self.sql.left.tables.count() if self.mode == 0 else self.pairs)
+            )
+        self.db_link.setVisible(
+            not ready and not self.sql.enabled() and self.pending is None
+        )
         self.action.setEnabled(ready and self.pending is None)
         self.objects.setEnabled(ready and self.pending is None)
         text = [
@@ -394,7 +525,13 @@ class ToolPage(QWidget):
         if self.mode == 1 and self.strategy.currentIndex() == 2:
             text = "目标独有记录默认保留，勾选后将删除"
         if not ready:
-            text = "请选择同类型的来源和可写目标，离线时自动连接"
+            text = (
+                "请选择来源表和目标表"
+                if self.sql.enabled()
+                else "请选择同类型的来源和可写目标，离线时自动连接"
+            )
+        if self.mode == 0 and self.sql.enabled():
+            text = "1 / 3   选择来源和目标数据库"
         if self.pending is not None:
             text = "正在连接并加载数据库…"
         bind(self.note, text)
@@ -421,11 +558,17 @@ class ToolPage(QWidget):
         )
 
     def endpoints(self):
-        a, b = self.pane(self.source), self.pane(self.target)
+        if self.sql.enabled():
+            a, b = self.sql.left.session, self.sql.right.session
+        else:
+            a, b = self.pane(self.source), self.pane(self.target)
         if (
             not a
             or not b
-            or a is b
+            or (
+                a is b
+                and (a.d.pg or self.left.currentText() == self.right.currentText())
+            )
             or not all(self.app.session_live(w) for w in (a, b))
         ):
             raise ValueError("请重新选择两个在线会话")
@@ -436,10 +579,19 @@ class ToolPage(QWidget):
             f"db{b.d.redis_index}",
         ):
             raise ValueError("Redis 逻辑库已切换，请重新选择来源和目标")
+        if a.d.pg and (a.d.raw.info.dbname, b.d.raw.info.dbname) != (
+            self.left.currentText(),
+            self.right.currentText(),
+        ):
+            raise ValueError("数据库不可用，请重新选择")
         b.d.writable()
         return a, b
 
     def choose(self, *, retry=True):
+        if self.sql.enabled():
+            if self.mode == 0:
+                return self.wizard.open()
+            return self.sql.left.tables.setFocus()
         if not self.ensure_ready(lambda: self.choose(retry=False)):
             return
         a, b = self.endpoints()
@@ -475,26 +627,6 @@ class ToolPage(QWidget):
             src.currentIndexChanged.connect(match)
             match(0)
             fields = [("来源表", src), ("目标表", dst)]
-            multiple = check("批量选择同名表")
-            common = QListWidget()
-            aligned = []
-            if self.mode == 0:
-                targets = set(right)
-                for x in left:
-                    y = x if a.d.pg else (scope[3], x[1])
-                    if y in targets:
-                        aligned.append((x, y))
-                        item = QListWidgetItem(a.d.name(x), common)
-                        item.setCheckState(
-                            Qt.Checked if (x, y) in self.pairs else Qt.Unchecked
-                        )
-                if aligned:
-                    common.hide()
-                    multiple.toggled.connect(common.setVisible)
-                    multiple.toggled.connect(src.setDisabled)
-                    multiple.toggled.connect(dst.setDisabled)
-                    fields.extend([("", multiple), ("", common)])
-                    multiple.setChecked(len(self.pairs) > 1)
             if self.pairs:
                 x, y = self.pairs[0]
                 if x in left and y in right:
@@ -503,17 +635,9 @@ class ToolPage(QWidget):
             if not form("选择表", fields, "确定", 540):
                 return
             pairs = (
-                [
-                    pair
-                    for i, pair in enumerate(aligned)
-                    if common.item(i).checkState() == Qt.Checked
-                ]
-                if multiple.isChecked()
-                else (
-                    [(left[src.currentIndex()], right[dst.currentIndex()])]
-                    if dst.currentIndex() >= 0
-                    else []
-                )
+                [(left[src.currentIndex()], right[dst.currentIndex()])]
+                if dst.currentIndex() >= 0
+                else []
             )
             if not pairs:
                 raise ValueError("请选择来源和目标表")
@@ -555,6 +679,9 @@ class ToolPage(QWidget):
                 pattern=self.pattern.text(),
                 exclude=self.exclude.text(),
                 strategy=self.strategy.currentIndex(),
+                rebuild=self.mode == 0
+                and self.sql.enabled()
+                and self.wizard.policy.currentIndex() == 0,
             ),
         )
         self.app.statusBar().showMessage("方案已保存", 3000)
@@ -585,7 +712,11 @@ class ToolPage(QWidget):
                 p = self.profiles[key]
                 if p["id"] == pid and p.get("rev") == rev:
                     selector.setCurrentIndex(i)
-                    if not c.count() or c.findText(db) >= 0:
+                    if (
+                        p["kind"] == "PostgreSQL"
+                        or not c.count()
+                        or c.findText(db) >= 0
+                    ):
                         break
             else:
                 raise ValueError("连接不可用或配置已更改，请先打开原数据库会话")
@@ -594,13 +725,23 @@ class ToolPage(QWidget):
         )
 
     def restore_preset(self, preset):
-        self.pairs = [(tuple(x), tuple(y)) for x, y in preset["pairs"]]
+        pairs = [(tuple(x), tuple(y)) for x, y in preset["pairs"]]
+        if self.sql.enabled():
+            if self.mode == 0:
+                self.wizard.policy.setCurrentIndex(
+                    0 if preset.get("rebuild") is True else 1
+                )
+            self.sql.restore(pairs)
+        else:
+            self.pairs = pairs
         self.pattern.setText(preset["pattern"])
         self.exclude.setText(preset["exclude"])
         self.strategy.setCurrentIndex(preset["strategy"])
         self.reset_label()
 
-    def start(self):
+    def start(self, *, confirmed=False, create=frozenset(), rebuild=frozenset()):
+        if self.mode == 0 and self.sql.enabled() and not confirmed:
+            return self.wizard.open()
         if not self.ensure_ready(self.start):
             return
         a, b = self.endpoints()
@@ -625,6 +766,9 @@ class ToolPage(QWidget):
             self.pattern.text() or "*",
             self.exclude.text(),
             self.strategy.currentIndex(),
+            confirmed=confirmed,
+            create=create,
+            rebuild=rebuild,
         )
 
     def turn(self, n):
@@ -702,8 +846,34 @@ class ToolPage(QWidget):
         self.prev.setEnabled(self.page > 0)
         self.next.setEnabled((self.page + 1) * 10 < count)
 
+    def update_running(self):
+        if not self.isVisible() or not self.app.jobs:
+            return
+        for i, r in enumerate(getattr(self, "records", [])):
+            ctl = active_transfer(self.app, r)
+            if ctl:
+                run = ctl["journal"]
+                v = run.progress.snapshot(after=float("inf"))
+                current = f'{v["index"]}/{v["total"]}  {v["table"]}'
+                self.history.item(i, 2).setText(current)
+                self.history.item(i, 2).setToolTip(current + " · " + tr(v["stage"]))
+                self.history.item(i, 3).setText(str(v["written"]))
+                self.history.item(i, 4).setText(f"{time.monotonic()-run.clock:.1f} s")
+                self.history.item(i, 5).setText(
+                    "●  " + tr("已暂停" if ctl.get("paused") else "运行中")
+                )
+
     def details(self, i):
         r = self.records[i]
+        ctl = active_transfer(self.app, r)
+        if ctl or r.get("progress"):
+            dialog = self.app.findChild(TransferDetails, "transfer_" + r["id"])
+            if dialog is None:
+                dialog = TransferDetails(self.app, r, ctl)
+            dialog.showNormal()
+            dialog.raise_()
+            dialog.activateWindow()
+            return dialog
         text = [
             r["title"],
             time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["started"])),

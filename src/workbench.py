@@ -79,6 +79,27 @@ def card(title, caption, symbol, action, primary=False):
     return button
 
 
+def database_route(profile, profiles, session=None, *, multiline=False):
+    """Show the configured SSH hop separately from the database endpoint."""
+    tunnel = profile.get("tunnel")
+    if not tunnel:
+        return tr("直连")
+    ssh = profiles.get(tunnel)
+    if not ssh:
+        return tr("SSH 隧道") + " · " + tr("SSH 配置不存在")
+    host, port = ssh["host"], ssh["port"]
+    transport = getattr(getattr(session, "d", None), "ssh", None)
+    if transport is not None:
+        try:
+            host, port = transport.getpeername()[:2]
+        except OSError:
+            pass
+    if ":" in host and not host.startswith("["):
+        host = "[" + host + "]"
+    sep = "\n" if multiline else " · "
+    return f'{tr("SSH 隧道")} · {ssh["name"]}{sep}{host}:{port}'
+
+
 def connection_method(profile, profiles, session=None):
     if session is not None:
         profile = session.p

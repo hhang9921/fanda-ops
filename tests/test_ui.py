@@ -985,6 +985,8 @@ def test_database_transfer_scope(win, app, pair, monkeypatch):
     d, a, b = pair
     d.p.update(name="来源", id=uid())
     other = DB(dict(d.p, id=uid(), name="目标"))
+    d.p.update(win.store.save(d.p))
+    other.p.update(win.store.save(other.p))
     win.attach(d.p, d)
     win.attach(other.p, other)
     left, right = list(win.active.values())
@@ -1003,34 +1005,107 @@ def test_database_transfer_scope(win, app, pair, monkeypatch):
     monkeypatch.setattr("tools_ui.ask", lambda _: "测试方案")
     monkeypatch.setattr("main.ask", lambda _: "目标")
     monkeypatch.setattr("main.form", lambda *args: True)
+    target = "copy_" + uid()[:8]
+    d.run("CREATE DATABASE " + d.q(target))
+    monkeypatch.setattr(win, "secret", lambda p: ("", False))
+    copy = a if d.pg else (target, a[1])
     for mode in range(3):
+        expected = copy if mode == 0 else b
         if mode == 1:
+            d.run("INSERT INTO " + d.name(b) + " SELECT * FROM " + d.name(a))
             d.run("UPDATE " + d.name(a) + " SET note='changed'")
         if mode == 2:
             d.run("ALTER TABLE " + d.name(a) + " ADD COLUMN extra INT")
         win.sync(left, mode, source)
         page = win.stack.currentWidget()
-        page.right.setCurrentText(source)
-        page.choose()
+        destination = target if mode == 0 else source
+        until(app, lambda: page.right.findText(destination) >= 0)
+        page.right.setCurrentText(destination)
+        if mode == 0:
+            until(app, lambda: page.sql.left.session and page.sql.right.session)
+            capture(win, d.p["kind"] + "选择数据库")
+            page.action.click()
+            wizard = page.wizard
+            assert wizard.steps.currentIndex() == 1
+            wizard.search.setText(a[0])
+            wizard.select(True)
+            assert set(page.pairs) == {(a, copy), (b, b if d.pg else (target, b[1]))}
+            wizard.next.click()
+            assert wizard.preview.rowCount() == 2 and not win.jobs
+            wizard.steps.setCurrentIndex(1)
+            wizard.select(False)
+            wizard.search.setText(a[1])
+            wizard.select(True)
+            assert wizard.items[a].checkState(0) == Qt.Checked
+            wizard.select(False)
+            wizard.search.clear()
+            wizard.tree.setCurrentItem(wizard.items[a])
+            wizard.items[a].setCheckState(0, Qt.Checked)
+            capture(win, d.p["kind"] + "选择表")
+        elif d.pg:
+            until(app, lambda: page.sql.left.session and page.sql.right.session)
+            page.sql.left.tables.setCurrentText(d.name(a))
+            page.sql.right.tables.setCurrentText(d.name(b))
+        else:
+            page.choose()
         until(app, lambda: page.pairs)
-        assert page.pairs == [(a, b)]
+        assert page.pairs == [(a, expected)]
         page.save()
         page.reset_objects()
         page.load(win.store.get(page.area, "测试方案"))
-        assert page.pairs == [(a, b)]
-        page.start()
+        until(app, lambda: page.pairs)
+        assert page.pairs == [(a, expected)]
+        if mode == 0:
+            wizard.next.click()
+            assert wizard.steps.currentIndex() == 2 and wizard.preview.rowCount() == 1
+            assert wizard.preview.item(0, 1).text().startswith(d.name(expected))
+            assert "新建并写入" in wizard.preview.item(0, 1).text()
+            capture(win, d.p["kind"] + "确认传输")
+            assert not win.jobs
+            wizard.begin.click()
+        else:
+            page.start()
         until(app, lambda: not win.jobs)
+        if mode == 0:
+            until(app, lambda: page.sql.right.session)
+            assert page.sql.right.session.d.page(copy)[1] == d.page(a)[1]
+            page.action.click()
+            assert wizard.tree.columnCount() == 1 and wizard.policy.currentIndex() == 0
+            wizard.items[a].setCheckState(0, Qt.Checked)
+            wizard.policy.setCurrentIndex(1)
+            wizard.next.click()
+            assert not wizard.replace and "追加数据" in wizard.preview.item(0, 1).text()
+            wizard.steps.setCurrentIndex(1)
+            wizard.policy.setCurrentIndex(0)
+            capture(win, d.p["kind"] + "重建选项")
+            wizard.next.click()
+            assert wizard.replace == {copy}
+            capture(win, d.p["kind"] + "重建确认")
+            target_db = page.sql.right.session.d
+            target_db.run(
+                "ALTER TABLE " + target_db.name(copy) + " ADD COLUMN old_value INT"
+            )
+            target_db.run("INSERT INTO " + target_db.name(copy) + " (id) VALUES (99)")
+            monkeypatch.setattr("transfer_wizard.confirm", lambda _: False)
+            wizard.begin.click()
+            assert not win.jobs and len(target_db.page(copy)[1]) == 2
+            monkeypatch.setattr("transfer_wizard.confirm", lambda _: True)
+            wizard.begin.click()
+            until(app, lambda: not win.jobs)
+            assert target_db.page(copy) == d.page(a)
+            until(app, lambda: page.sql.right.session)
         win.nav(5 + mode)
         app.processEvents()
         capture(win, page.title)
-        assert len(page.records) == 1
+        assert len(page.records) == (2 if mode == 0 else 1)
         r = page.records[0]
         assert r["state"] == ("已执行" if mode == 2 else "已完成"), r
         if mode == 2:
             assert "ADD COLUMN" in r["sql"] and d.columns(a) == d.columns(b)
         else:
             assert r["counts"]["新增" if mode == 0 else "更新"] == 1
-            assert d.page(b)[1] == d.page(a)[1]
+            if mode == 1:
+                assert d.page(b)[1] == d.page(a)[1]
 
 
 def test_tool_navigation(win, app):
@@ -1105,9 +1180,15 @@ def test_tool_batch_and_failure(win, app, pair, monkeypatch):
     monkeypatch.setattr("main.warn", errors.append)
     win.sync(left, 0, left.browser.current if d.pg else a[0])
     page = win.stack.currentWidget()
+    until(
+        app,
+        lambda: page.left.currentText()
+        and page.right.findText(page.left.currentText()) >= 0,
+    )
     page.right.setCurrentText(page.left.currentText())
+    until(app, lambda: page.sql.left.session and page.sql.right.session)
     page.pairs = [(a, a)]
-    page.start()
+    page.start(confirmed=True)
     until(app, lambda: not win.jobs)
     assert errors and page.records[0]["state"] == "失败"
     assert "同一对象" in page.records[0]["detail"]
@@ -1117,9 +1198,52 @@ def test_tool_batch_and_failure(win, app, pair, monkeypatch):
         + d.name(c)
         + " (id INT PRIMARY KEY, amount DECIMAL(20,2), note VARCHAR(64))"
     )
+    from transfer import Plan
+    from transfer_progress import TransferDetails
+    import threading
+
+    blocked, release = threading.Event(), threading.Event()
+    original = Plan.transfer
+
+    def gated(plan, tick, progress):
+        if plan.dst == c:
+            blocked.set()
+            assert release.wait(8)
+        return original(plan, tick, progress)
+
+    monkeypatch.setattr(Plan, "transfer", gated)
     page.pairs = [(a, b), (a, c)]
-    page.start()
+    page.start(confirmed=True)
+    until(app, blocked.is_set)
+    try:
+        page.history.cellClicked.emit(0, 5)
+        dialog = win.findChild(TransferDetails)
+        assert dialog.isVisible() and dialog.bar.value() == 1
+        assert d.name(a) in dialog.current.text() and "2 / 2" in dialog.current.text()
+        assert dialog.stats[2].text() == "1"
+        page.update_running()
+        assert page.history.item(0, 2).text().startswith("2/2")
+        capture(dialog, d.p["kind"] + "实时传输")
+        dialog.close()
+        QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        assert win.jobs
+        dialog = page.details(0)
+        dialog.pause.click()
+    finally:
+        release.set()
+    until(app, lambda: dialog.status.text() == "已暂停")
+    dialog.pause.click()
     until(app, lambda: not win.jobs)
+    until(app, lambda: dialog.status.text() == "已完成")
+    assert dialog.bar.value() == 2 and dialog.stats[2].text() == "2"
+    dialog.close()
+    QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    history = page.details(0)
+    assert (
+        history.log.toPlainText().count("表传输完成") == 2
+        and not history.pause.isVisible()
+    )
+    history.close()
     assert page.records[0]["counts"]["新增"] == 2
     assert d.page(b)[1] == d.page(c)[1] == d.page(a)[1]
 
@@ -1169,6 +1293,23 @@ def test_recent_tunnel(win, app, monkeypatch):
     monkeypatch.setattr(win, "open_profile", opened.append)
     win.recent.cellClicked.emit(0, 6)
     assert opened == [remote["id"]]
+    win.nav(2)
+    capture(win, "数据库隧道信息")
+    table, search, ids = win.lists[2]
+    assert (
+        table.item(ids.index(remote["id"]), 4).text()
+        == "SSH 隧道 · 主服务器\n192.0.2.101:22"
+    )
+    assert table.item(ids.index(direct["id"]), 4).text() == "直连"
+    for key in ("主服务器", "192.0.2.101"):
+        search.setText(key)
+        assert win.lists[2][2] == [remote["id"]]
+    win.nav(5)
+    tool = win.stack.currentWidget()
+    tool.source.setCurrentText(remote["name"])
+    tool.target.setCurrentText(direct["name"])
+    assert "主服务器 · 192.0.2.101:22" in tool.routes[0].text()
+    assert tool.routes[1].text() == "MySQL  ·  直连  →  127.0.0.1:3306"
     transport = SimpleNamespace(getpeername=lambda: ("192.0.2.200", 22))
     session = SimpleNamespace(p=remote, d=SimpleNamespace(ssh=transport))
     assert workbench.connection_method(remote, store.profiles, session).endswith(
@@ -1259,7 +1400,10 @@ def test_row_buttons(win, app, monkeypatch, i):
     calls = []
     for name in ("profile", "copy", "remove", "open_profile"):
         monkeypatch.setattr(win, name, lambda *args: calls.append(args[-1]))
-    buttons = {b.text(): b for b in t.cellWidget(1, 6).findChildren(QPushButton)}
+    buttons = {
+        b.text(): b
+        for b in t.cellWidget(1, t.columnCount() - 1).findChildren(QPushButton)
+    }
     assert not buttons["关闭连接"].isEnabled()
     for name in ("编辑", "复制", "打开", "删除"):
         buttons[name].click()
@@ -1276,7 +1420,7 @@ def test_row_disconnect(win, app, red, monkeypatch):
     t = win.lists[2][0]
     close = next(
         x
-        for x in t.cellWidget(0, 6).findChildren(QPushButton)
+        for x in t.cellWidget(0, t.columnCount() - 1).findChildren(QPushButton)
         if x.text() == "关闭连接"
     )
     assert close.isEnabled()
@@ -2642,8 +2786,10 @@ def test_background_tool_connections(win, app, pair, monkeypatch):
     page.target.activated.emit(page.target.currentIndex())
     until(app, lambda: page.right.findText(db) >= 0)
     page.right.setCurrentText(db)
-    assert len(win.active) == 2 and win.stack.currentWidget() is page
-    win.detach(2, page.pane(page.source))
+    expected = 0 if d.pg else 2
+    assert len(win.active) == expected and win.stack.currentWidget() is page
+    if not d.pg:
+        win.detach(2, page.pane(page.source))
 
     def choose(title, fields, *args):
         fields[0][1].setCurrentText(d.name(a))
@@ -2651,9 +2797,14 @@ def test_background_tool_connections(win, app, pair, monkeypatch):
         return True
 
     monkeypatch.setattr("tools_ui.form", choose)
-    page.choose()
+    if d.pg:
+        until(app, lambda: page.sql.left.session and page.sql.right.session)
+        page.sql.left.tables.setCurrentText(d.name(a))
+        page.sql.right.tables.setCurrentText(d.name(b))
+    else:
+        page.choose()
     until(app, lambda: page.pairs)
-    assert page.pairs == [(a, b)] and len(win.active) == 2
+    assert page.pairs == [(a, b)] and len(win.active) == expected
     for w in list(win.active.values()):
         win.detach(2, w)
     win.nav(6)
@@ -2669,7 +2820,7 @@ def test_background_tool_connections(win, app, pair, monkeypatch):
     until(app, lambda: page.pairs)
     assert (
         page.pairs == [(a, b)]
-        and len(win.active) == 2
+        and len(win.active) == expected
         and win.stack.currentWidget() is page
     )
 
@@ -2719,3 +2870,166 @@ def test_redis_session_menu(win, app, red, monkeypatch):
     session_actions(app, tabs, 1)[0].trigger()
     until(app, lambda: tabs.widget(1) is not old)
     assert tabs.currentWidget().d.redis_index == 7 and len(win.active) == 1
+
+
+def test_pg_create_database(win, app, monkeypatch):
+    import getpass
+    from catalog import CreateDatabaseDialog
+    from db import DB
+
+    if not os.getenv("JL_PG") or os.getenv("JL_PGLITE"):
+        pytest.skip("需要临时 PostgreSQL 实例")
+    p = win.store.save(
+        dict(
+            id=uid(),
+            name="测试连接",
+            host="127.0.0.1",
+            port=int(os.environ["JL_PG"]),
+            kind="PostgreSQL",
+            user=getpass.getuser(),
+            db="postgres",
+        )
+    )
+    d = DB(p)
+    win.attach(p, d)
+    w = next(iter(win.active.values()))
+    b = w.browser
+    until(app, lambda: "postgres" in b.nodes and b.last is not None)
+    b.select(b.root)
+    assert b.new_database.isVisible()
+    pos = b.tree.visualItemRect(b.root).center()
+    b.context_menu(b.tree, pos)
+    menu = QApplication.activePopupWidget()
+    assert menu.actions()[0].text() == "新建数据库…"
+    menu.close()
+    b.new_database.click()
+    dialog = w.findChild(CreateDatabaseDialog)
+    assert not dialog.submit.isEnabled()
+    assert not dialog.charset.isVisible() and not dialog.collation.isVisible()
+    dialog.name.setText("postgres")
+    dialog.submit.click()
+    until(app, lambda: dialog.isEnabled() and "postgres" in dialog.note.text())
+    name = '测试 "Demo" ' + uid()[:6]
+    dialog.name.setText(name)
+    dialog.submit.click()
+    until(app, lambda: name in b.nodes)
+    assert b.tree.currentItem() is b.nodes[name]
+    assert b.targets[b.grid.currentRow()] == name
+    assert b.current == d.run("SELECT current_database()")[1][0][0] == "postgres"
+    opened = []
+    monkeypatch.setattr(
+        win, "open_profile", lambda key, database: opened.append((key, database))
+    )
+    b.open_row(b.targets.index(name))
+    assert opened == [(p["id"], name)]
+
+
+def test_pg_tool_database_lists_and_routing(win, app, monkeypatch):
+    import getpass
+    from db import DB
+
+    if not os.getenv("JL_PG") or os.getenv("JL_PGLITE"):
+        pytest.skip("需要临时 PostgreSQL 实例")
+    base = dict(
+        host="127.0.0.1",
+        port=int(os.environ["JL_PG"]),
+        kind="PostgreSQL",
+        user=getpass.getuser(),
+        db="postgres",
+    )
+    src, dst = [
+        win.store.save(dict(base, id=uid(), name=label)) for label in ("来源", "目标")
+    ]
+    monkeypatch.setattr(win, "secret", lambda p: ("", False))
+    d = DB(src)
+    win.attach(src, d)
+    win.attach(dst, DB(dst))
+    until(app, lambda: all(w.browser.names for w in win.active.values()))
+    # Create both after the connection trees have loaded to catch stale list reuse.
+    names = ["From_" + uid()[:8], "To_" + uid()[:8]]
+    for name in names:
+        d.create_database(name)
+        other = DB(dict(base, db=name))
+        try:
+            if name == names[0]:
+                other.run("COMMENT ON DATABASE " + other.q(name) + " IS '来源库说明'")
+                other.run("CREATE TABLE public.pg_tool_test(id int PRIMARY KEY)")
+                other.run("COMMENT ON TABLE public.pg_tool_test IS '业务表说明'")
+                other.run("INSERT INTO public.pg_tool_test VALUES (7)")
+                for i in range(77):
+                    other.run(
+                        f"CREATE TABLE public.orders_{i:02d}(id bigint PRIMARY KEY, note text)"
+                    )
+                    other.run(f"INSERT INTO public.orders_{i:02d} VALUES ({i},'测试')")
+
+        finally:
+            other.close()
+    win.nav(5)
+    page = win.stack.currentWidget()
+    until(
+        app,
+        lambda: all(c.findText(n) >= 0 for n in names for c in (page.left, page.right)),
+    )
+    for c, n in zip((page.left, page.right), names):
+        c.setCurrentText(n)
+    with pytest.raises(ValueError):
+        page.endpoints()
+    monkeypatch.setattr("main.confirm", lambda _: True)
+    until(app, lambda: page.sql.left.session and page.sql.right.session)
+    assert page.sql.left.tables.count() == 78 and page.sql.right.tables.count() == 0
+    assert "自动建表" in page.sql.right.status.text()
+    assert page.action.isEnabled() and len(win.active) == 2
+    assert win.stack.currentWidget() is page
+    capture(win, "PostgreSQL空目标库")
+    page.action.click()
+    wizard = page.wizard
+    wizard.select(True)
+    assert wizard.next.isEnabled() and "将新建 78" in wizard.count.text()
+    capture(win, "PostgreSQL库表选择")
+    assert len(page.pairs) == 78 and all(x == y for x, y in page.pairs)
+    a, b = page.endpoints()
+    assert [w.d.run("SELECT current_database()")[1][0][0] for w in (a, b)] == names
+    wizard.next.click()
+    assert wizard.preview.rowCount() == 78
+    capture(win, "PostgreSQL批量确认")
+    from transfer_comments import (
+        database_comment,
+        copy_database_comment,
+        table_comments,
+    )
+
+    assert not database_comment(b.d)[1]
+    assert not b.d.catalog(names[1], "表")
+    wizard.begin.click()
+    until(app, lambda: not win.jobs)
+    assert b.d.run("SELECT id FROM public.pg_tool_test")[1] == [(7,)]
+    assert database_comment(b.d)[1] == "来源库说明"
+    assert table_comments(b.d, ("public", "pg_tool_test"))[0] == "业务表说明"
+    b.d.run("COMMENT ON DATABASE " + b.d.q(names[1]) + " IS '目标库说明'")
+    from transfer import Plan
+
+    obj = ("public", "pg_tool_test")
+    copy_database_comment(Plan(a.d, b.d, obj, obj))
+    assert database_comment(b.d)[1] == "目标库说明"
+    assert len(b.d.catalog(names[1], "表")) == 78
+    for i in range(77):
+        assert b.d.run(f"SELECT * FROM public.orders_{i:02d}")[1] == [(i, "测试")]
+    assert page.records[0]["counts"]["新增"] == 78
+    progress = page.records[0]["progress"]
+    assert progress["done"] == progress["processed"] == progress["written"] == 78
+    assert progress["errors"] == progress["skipped"] == 0
+    details = page.details(0)
+    capture(details, "批量传输完成")
+    details.close()
+    assert d.run("SELECT current_database()")[1] == [("postgres",)]
+    for mode in (1, 2):
+        win.nav(5 + mode)
+        tool = win.stack.currentWidget()
+        assert tool.source.count() == 2
+        until(app, lambda: tool.right.findText(names[1]) >= 0)
+        until(app, lambda: tool.left.findText(names[0]) >= 0)
+        tool.left.setCurrentText(names[0])
+        tool.right.setCurrentText(names[1])
+        until(app, lambda: tool.sql.left.session and tool.sql.right.session)
+        assert [w.d.raw.info.dbname for w in tool.endpoints()] == names
+    assert len(win.active) == 2

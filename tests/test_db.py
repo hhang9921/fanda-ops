@@ -447,7 +447,7 @@ def test_clickhouse_http():
             ("text", "String", False, "it's fine", "'中文"),
         ],
         ["id"],
-        ""
+        "",
     )
     d.query_in(ddl, other)
     with pytest.raises(ValueError, match="ALREADY_EXISTS"):
@@ -532,3 +532,158 @@ def test_clickhouse_tls_cancel():
             task.result(timeout=4)
     assert d.query_in("SELECT 1", "default")[1] == [[1]]
     d.close()
+
+
+def test_pg_create_database_guards(monkeypatch):
+    import threading
+
+    d = DB.__new__(DB)
+    d.pg = True
+    d.redis = d.manual = False
+    d.p = {"readonly": True}
+    d.lock = threading.RLock()
+    statements = []
+
+    def execute(sql, args=None):
+        if args:
+            return [], [(63, len(args[0].encode()))]
+        statements.append(sql)
+
+    monkeypatch.setattr(d, "run", execute)
+    with pytest.raises(ValueError, match="只读"):
+        d.create_database("demo")
+    d.p["readonly"] = False
+    d.manual = True
+    with pytest.raises(ValueError, match="事务"):
+        d.create_database("demo")
+    d.manual = False
+    for invalid in (" ", "a\0b", "库" * 22):
+        with pytest.raises(ValueError):
+            d.create_database(invalid)
+    d.create_database('Demo "数据"')
+    assert statements == ['CREATE DATABASE "Demo ""数据"""']
+
+
+def test_create_and_copy(pair):
+    from new_table import describe, create_and_copy
+
+    d, a, _ = pair
+    dest = DB(d.p)
+    try:
+        src = (a[0], "orders")
+        dst = (a[0], "orders_copy")
+        auto = "bigserial" if d.pg else "bigint auto_increment"
+        payload = "jsonb" if d.pg else "json"
+        d.run(
+            f"CREATE TABLE {d.name(src)} (id {auto} PRIMARY KEY, label varchar(32) NOT NULL DEFAULT 'ok', payload {payload}, amount decimal(10,2))"
+        )
+        d.run("INSERT INTO " + d.name(src) + " (payload) VALUES ('[1,2]')")
+        p = Plan(d, dest, src, dst)
+        spec = describe(p)
+        assert not dest.columns(dst)
+        create_and_copy(p, spec, lambda _: None)
+        assert p.counts["新增"] == 1 and dest.page(dst)[1] == d.page(src)[1]
+        assert p.transfer() == "新增 0，跳过 1"
+        dest.run("INSERT INTO " + dest.name(dst) + " (label) VALUES ('two')")
+        assert dest.page(dst)[1][-1][0] == 2
+        with pytest.raises(Exception):
+            create_and_copy(p, spec, lambda _: None)
+        assert len(dest.page(dst)[1]) == 2
+        src = (a[0], "events")
+        dst = (a[0], "events_copy")
+        d.run("CREATE TABLE " + d.name(src) + " (message text)")
+        d.run("INSERT INTO " + d.name(src) + " VALUES ('abc'),('abc')")
+        p = Plan(d, dest, src, dst)
+        create_and_copy(p, describe(p), lambda _: None)
+        assert dest.page(dst)[1] == d.page(src)[1]
+    finally:
+        dest.close()
+
+
+def test_create_and_copy_comments(pair):
+    from new_table import describe, create_and_copy
+    from table_metadata import snapshot
+    from transfer_comments import pg_comment
+
+    d, a, b = pair
+    dest = DB(d.p)
+    try:
+        text = "订单 '测试' 100% \\路径\n第二行"
+        field = "姓名's 中文"
+
+        def set_table(db, obj, value):
+            if db.pg:
+                pg_comment(db, "TABLE", db.name(obj), value)
+            else:
+                db.run(
+                    "ALTER TABLE " + db.name(obj) + " COMMENT = " + db.raw.escape(value)
+                )
+
+        set_table(d, a, text)
+        if d.pg:
+            pg_comment(d, "COLUMN", d.name(a) + ".note", field)
+        else:
+            d.run(
+                "ALTER TABLE "
+                + d.name(a)
+                + " MODIFY note varchar(64) COMMENT "
+                + d.raw.escape(field)
+            )
+        new = (a[0], "with_comments")
+        p = Plan(d, dest, a, new)
+        create_and_copy(p, describe(p), lambda _: None)
+        rows, _ = snapshot(dest, new)
+        assert rows[0][6] == text and rows[2][4] == field
+        existing = Plan(d, dest, a, b)
+        existing.transfer()
+        rows, _ = snapshot(dest, b)
+        assert rows[0][6] == text
+        if d.pg:
+            assert rows[2][4] == field
+        set_table(dest, b, "保留此注释")
+        existing.transfer()
+        assert snapshot(dest, b)[0][0][6] == "保留此注释"
+    finally:
+        dest.close()
+
+
+def test_rebuild_selected_table(pair):
+    from new_table import check_rebuild, create_and_copy, describe
+    from dataclasses import replace
+
+    d, a, b = pair
+    dest = DB(d.p)
+    try:
+        dest.run("INSERT INTO " + dest.name(b) + " (id,note) VALUES (99,'keep')")
+        dest.run("ALTER TABLE " + dest.name(b) + " ADD COLUMN obsolete INT")
+        before = dest.page(b)
+        p = Plan(d, dest, a, b)
+        check_rebuild(p)
+        spec = describe(p)
+        # Force a read failure after creating the replacement.
+        broken = replace(spec, columns=["missing_field"])
+        with pytest.raises(Exception):
+            create_and_copy(p, broken, lambda _: None, rebuild=True)
+        assert dest.page(b) == before
+        create_and_copy(p, spec, lambda _: None, rebuild=True)
+        assert dest.page(b) == d.page(a)
+        assert dest.columns(b) == d.columns(a)
+        if not d.pg:
+            assert not [
+                t
+                for t in dest.catalog(b[0], "表")
+                if t[0].startswith(("fd_old_", "fd_stage_"))
+            ]
+        child = (b[0], "child")
+        dest.run(
+            "CREATE TABLE "
+            + dest.name(child)
+            + " (parent_id integer, FOREIGN KEY (parent_id) REFERENCES "
+            + dest.name(b)
+            + "(id))"
+        )
+        with pytest.raises(ValueError, match="依赖"):
+            check_rebuild(p)
+        assert dest.page(b) == d.page(a)
+    finally:
+        dest.close()

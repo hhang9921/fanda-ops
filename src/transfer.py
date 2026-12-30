@@ -126,11 +126,17 @@ class Plan:
         self.keys = []
         self.counts = {"新增": 0, "更新": 0, "目标独有": 0}
 
-    def validate(self):
+    def validate(self, *, for_insert=False):
         self.keys = self.a.pk(self.src)
         if not self.keys or self.keys != self.b.pk(self.dst):
             raise ValueError("两表必须具有一致的主键")
-        if self.a.columns(self.src) != self.b.columns(self.dst):
+        left, right = self.a.columns(self.src), self.b.columns(self.dst)
+        if for_insert:
+            self.json_fields = {
+                name for name, typ, *_ in left if self.b.pg and typ in ("json", "jsonb")
+            }
+            left, right = ([c[:3] for c in cols] for cols in (left, right))
+        if left != right:
             raise ValueError("表结构存在差异，请先核对结构")
 
     def compare(self, tick=lambda _: None, include_extra=True):
@@ -196,8 +202,12 @@ class Plan:
                     ok += 1
         return f"写入 {ok}，冲突跳过 {conflicts}"
 
-    def transfer(self, tick=lambda _: None):
-        self.validate()
+    def transfer(self, tick=lambda _: None, progress=None):
+        from transfer_comments import copy_database_comment, fill_existing_comments
+
+        self.validate(for_insert=True)
+        copy_database_comment(self, progress)
+        fill_existing_comments(self, progress)
         ok = skip = 0
         for batch in batches(self.a, self.src):
             tick(f"已提交 {ok}，跳过 {skip}")
@@ -212,19 +222,28 @@ class Plan:
                     + self.b.name(self.dst)
                     + " ("
                     + ",".join(map(self.b.q, columns))
-                    + ") VALUES ("
+                    + (
+                        ") OVERRIDING SYSTEM VALUE VALUES ("
+                        if self.b.pg
+                        else ") VALUES ("
+                    )
                     + ",".join(["%s"] * len(columns))
                     + ")"
                 )
                 with self.b.transaction(), self.b.raw.cursor() as cur:
-                    if any(isinstance(v, dict) for row in fresh for v in row.values()):
-                        for item in fresh:
-                            self.b.change(self.dst, None, item)
-                    else:
-                        cur.executemany(sql, [tuple(row.values()) for row in fresh])
+                    if self.json_fields:
+                        from psycopg.types.json import Jsonb
+
+                        for row in fresh:
+                            for name in self.json_fields:
+                                if row[name] is not None:
+                                    row[name] = Jsonb(row[name])
+                    cur.executemany(sql, [tuple(row.values()) for row in fresh])
             self.counts["新增"] += len(fresh)
             ok += len(fresh)
             skip += len(batch) - len(fresh)
+            if progress:
+                progress.rows(ok + skip, ok, skip)
         return f"新增 {ok}，跳过 {skip}"
 
     def redis_compare(self, pattern="*", exclude="", tick=lambda _: None):

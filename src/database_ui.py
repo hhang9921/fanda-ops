@@ -835,6 +835,8 @@ class Database(QWidget):
                 for page in self.tables.values():
                     bind(page.txlabel, state)
                 bind(status, state)
+                if self.d.pg:
+                    self.browser.update_create_database()
 
             work(lambda: self.d.tx(action), changed)
 

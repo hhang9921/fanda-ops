@@ -170,10 +170,25 @@ class DB:
             choices.setdefault(charset, []).append(collation)
         return choices
 
-    def create_database(self, name, charset, collation):
+    def create_database(self, name, charset="", collation=""):
         self.writable()
-        if self.pg or self.redis:
-            raise ValueError("仅支持 MySQL")
+        if self.pg:
+            if not name.strip() or "\0" in name:
+                raise ValueError("数据库名无效")
+            with self.lock:
+                if self.manual:
+                    raise ValueError("请先结束手动事务")
+                # PostgreSQL 会截短过长的标识符，按服务端编码和实际限制检查。
+                limit, length = self.run(
+                    "SELECT current_setting('max_identifier_length')::int, octet_length(%s::text)",
+                    (name,),
+                )[1][0]
+                if length > limit:
+                    raise ValueError("数据库名超过服务器允许的字节长度")
+                self.run("CREATE DATABASE " + self.q(name))
+            return
+        if self.redis:
+            raise ValueError("仅支持 MySQL 和 PostgreSQL")
         if not name.strip() or len(name) > 64 or any(c in name for c in "./\\\0"):
             raise ValueError("数据库名无效")
         if not all(re.fullmatch(r"[a-zA-Z0-9_]+", v) for v in (charset, collation)):

@@ -693,10 +693,16 @@ class Main(appearance.Frame):
         for page in self.ready_pages:
             if page >= 5:
                 tool = self.stack.widget(page)
+                tool.update_routes()
                 tool.hint()
                 tool.reset_label()
                 tool.render_history(keep_selection=True)
         for i, (table, _, ids) in self.lists.items():
+            if i == 2:
+                profiles = self.store.profiles
+                for r, key in enumerate(ids):
+                    if key in profiles:
+                        self.paint_route(table, r, profiles[key], profiles)
             if i == 1:
                 profiles = self.store.profiles
                 for row, key in enumerate(ids):
@@ -908,23 +914,32 @@ class Main(appearance.Frame):
 
     def listpage(self, i):
         t = table()
-        search = edit("", "搜索名称、分组或主机")
+        search = edit(
+            "", "搜索名称、分组或主机" if i == 1 else "搜索名称、分组、主机或隧道"
+        )
         search.setMaximumWidth(280)
         self.lists[i] = [t, search, []]
         search.textChanged.connect(self.redraw)
 
-        t.setColumnCount(7)
+        widths = (
+            [0, 100, 108, 0, 90, 128, 284]
+            if i == 1
+            else [0, 66, 88, 0, 158, 72, 78, 284]
+        )
+        t.setColumnCount(len(widths))
         head = t.horizontalHeader()
         head.setStretchLastSection(False)
-        for j, width in enumerate([0, 100, 108, 0, 90, 128, 284]):
+        for j, width in enumerate(widths):
             if width:
                 t.setColumnWidth(j, width)
             else:
                 head.setSectionResizeMode(j, QHeaderView.Stretch)
-        t.verticalHeader().setDefaultSectionSize(44)
+        t.verticalHeader().setDefaultSectionSize(44 if i == 1 else 52)
         t.cellDoubleClicked.connect(
             lambda r, c: (
-                guard(self.open_profile, self.lists[i][2][r]) if c != 6 else None
+                guard(self.open_profile, self.lists[i][2][r])
+                if c != t.columnCount() - 1
+                else None
             )
         )
         return box(
@@ -938,16 +953,32 @@ class Main(appearance.Frame):
             pad=20,
         )
 
+    def paint_route(self, table, r, profile, profiles):
+        item = table.item(r, 4)
+        item.setText(workbench.database_route(profile, profiles, multiline=True))
+        item.setToolTip(item.text())
+        item.setForeground(
+            QColor(color("accent" if profile.get("tunnel") else "muted"))
+        )
+
     def redraw(self):
+        profiles = self.store.profiles
         self.refresh_recent()
         for i, (t, s, _) in self.lists.items():
             rows = sorted(
                 [
                     x
-                    for x in self.store.profiles.values()
+                    for x in profiles.values()
                     if (x["kind"] == "SSH") == (i == 1)
                     and s.text().lower()
-                    in (x["name"] + x.get("group", "") + x["host"]).lower()
+                    in " ".join(
+                        [
+                            x["name"],
+                            x.get("group", ""),
+                            x["host"],
+                            workbench.database_route(x, profiles) if i == 2 else "",
+                        ]
+                    ).lower()
                 ],
                 key=lambda x: x.get("group", ""),
             )
@@ -959,6 +990,7 @@ class Main(appearance.Frame):
                     "分组",
                     "类型",
                     "地址",
+                    *(["连接方式"] if i == 2 else []),
                     "用户名",
                     "认证" if i == 1 else "数据库",
                     "操作",
@@ -969,6 +1001,7 @@ class Main(appearance.Frame):
                         x.get("group", ""),
                         x["kind"],
                         x["host"] + ":" + str(x["port"]),
+                        *([""] if i == 2 else []),
                         x["user"],
                         tr(x.get("auth", "密码")) if i == 1 else x.get("db", ""),
                         "",
@@ -978,8 +1011,12 @@ class Main(appearance.Frame):
             )
 
             for r, profile in enumerate(rows):
-                t.setCellWidget(r, 6, self.row_actions(i, profile["id"]))
-                for col in range(6):
+                if i == 2:
+                    self.paint_route(t, r, profile, profiles)
+                t.setCellWidget(
+                    r, t.columnCount() - 1, self.row_actions(i, profile["id"])
+                )
+                for col in range(t.columnCount() - 1):
                     item = t.item(r, col)
                     item.setToolTip(item.text())
 
@@ -1451,7 +1488,17 @@ class Main(appearance.Frame):
             )
             plan.counts = dict.fromkeys(plan.counts, 0)
             run.plans.append(plan)
-            self.job(title, plan.transfer, replay=run, journal=run)
+            from tool_run import TransferProgress
+
+            run.progress = TransferProgress(1)
+
+            def retry(tick):
+                run.progress.event("追加数据", 1, plan.a.name(plan.src))
+                result = plan.transfer(tick, run.progress)
+                run.progress.event("表传输完成")
+                return result
+
+            self.job(title, retry, replay=run, journal=run)
             self.retryable.pop(k, None)
 
     def job(
@@ -1477,6 +1524,7 @@ class Main(appearance.Frame):
             if hasattr(pane, "d"):
                 pane.setEnabled(False)
         if journal:
+            ctl["journal"] = journal
             journal.clock = time.monotonic()
             journal.record("比对中" if comparing else "运行中")
         self.jobs[k] = ctl
@@ -1484,9 +1532,11 @@ class Main(appearance.Frame):
 
         def tick(detail):
             if ctl["pause"]:
+                ctl["paused"] = True
                 self.store.job(k, title, "暂停", detail)
             while ctl["pause"] and not ctl["cancel"]:
                 time.sleep(0.1)
+            ctl["paused"] = False
             if ctl["cancel"]:
                 raise InterruptedError("已取消，已提交的部分保留")
             if time.monotonic() - ctl["last"] > 0.25:
@@ -1578,7 +1628,20 @@ class Main(appearance.Frame):
             self.stack.currentWidget().activate(current, database)
 
     def execute_transfer(
-        self, a, b, pairs, title, op, route, pat="", exc="", strategy=0
+        self,
+        a,
+        b,
+        pairs,
+        title,
+        op,
+        route,
+        pat="",
+        exc="",
+        strategy=0,
+        *,
+        confirmed=False,
+        create=frozenset(),
+        rebuild=frozenset(),
     ):
         from transfer import Plan
         from tool_run import ToolRun
@@ -1591,22 +1654,72 @@ class Main(appearance.Frame):
         run = ToolRun(self, op, title, route, objects)
         plans = run.plans
         if op == 0 and not redis:
-            if not confirm("仅向现有同结构表追加，主键重复时跳过。\n" + title):
+            if not confirmed and not confirm(
+                "仅向现有同结构表追加，主键重复时跳过。\n" + title
+            ):
                 return
 
+            from tool_run import TransferProgress
+
+            progress = run.progress = TransferProgress(len(pairs))
+
             def transfer(tick):
-                for x, y in pairs:
+                from new_table import describe, create_and_copy, check_rebuild
+
+                specs = {}
+                for index, (x, y) in enumerate(pairs, 1):
+                    progress.event("检查表结构", index, a.d.name(x))
+                    tick("检查 " + a.d.name(x))
                     p = Plan(a.d, b.d, x, y)
                     plans.append(p)
-                    p.validate()
-                return "\n".join(p.src[1] + " · " + p.transfer(tick) for p in plans)
+                    if y in rebuild:
+                        check_rebuild(p)
+                        specs[y] = describe(p)
+                    elif y in create:
+                        if b.d.columns(y):
+                            raise ValueError("目标表已变化，请刷新后重新确认")
+                        specs[y] = describe(p)
+                    else:
+                        p.validate(for_insert=True)
+                results = []
+                for index, p in enumerate(plans, 1):
+                    new = p.dst in specs
+                    name = p.a.name(p.src)
+                    progress.event(
+                        (
+                            "重建目标表"
+                            if p.dst in rebuild
+                            else "创建目标表" if new else "追加数据"
+                        ),
+                        index,
+                        name,
+                    )
+                    tick(name)
+                    if new:
+                        result = create_and_copy(
+                            p, specs[p.dst], tick, progress, rebuild=p.dst in rebuild
+                        )
+                        count = p.counts["新增"]
+                        progress.rows(count, count)
+                    else:
+                        result = p.transfer(tick, progress)
+                    progress.event("表传输完成")
+                    results.append(p.src[1] + " · " + result)
+                return "\n".join(results)
+
+            def refreshed():
+                b.refresh()
+                if (create or rebuild) and self.stack.currentIndex() == 5:
+                    page = self.stack.currentWidget()
+                    if page.sql.right.session is b:
+                        page.sql.right.load(page.right.currentText())
 
             self.job(
                 "传输 · " + title,
                 transfer,
-                b.refresh,
+                refreshed,
                 journal=run,
-                replay=run if len(pairs) == 1 else None,
+                replay=run if len(pairs) == 1 and not rebuild else None,
             )
             return
 
@@ -1970,6 +2083,10 @@ class Main(appearance.Frame):
             )
 
             source, target = a.d, b.d
+            if not source.redis:
+                from tool_run import TransferProgress
+
+                journal.progress = TransferProgress(1)
             if source.redis:
                 indexes = s.get("redis_dbs") or [
                     int(w.p.get("db") or 0) for w in (a, b)
@@ -1987,7 +2104,10 @@ class Main(appearance.Frame):
                     return p.redis_apply(
                         [x for x in p.redis_compare(tick=tick) if x.old is None], tick
                     )
-                return p.transfer(tick)
+                journal.progress.event("追加数据", 1, source.name(s["left"]))
+                result = p.transfer(tick, journal.progress)
+                journal.progress.event("表传输完成")
+                return result
 
             self.job(s["title"], run, background=True, journal=journal)
 

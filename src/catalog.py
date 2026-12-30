@@ -39,8 +39,15 @@ class CreateDatabaseDialog(QDialog):
         layout.setSpacing(14)
         layout.setContentsMargins(22, 22, 22, 22)
         layout.addRow(tr("数据库名"), self.name)
-        layout.addRow(tr("字符集"), self.charset)
-        layout.addRow(tr("排序规则"), self.collation)
+        if browser.db.pg:
+            bind(
+                self.note,
+                "将在连接「{name}」中创建，使用服务器默认设置。",
+                name=browser.w.p["name"],
+            )
+        else:
+            layout.addRow(tr("字符集"), self.charset)
+            layout.addRow(tr("排序规则"), self.collation)
         layout.addRow(self.note)
         layout.addRow(row(None, btn("取消", self.reject), self.submit))
         self.charset.currentTextChanged.connect(self.update_collations)
@@ -51,7 +58,9 @@ class CreateDatabaseDialog(QDialog):
 
     def load(self):
         self.open()
-        work(self.browser.db.mysql_collations, self.loaded, self.failed)
+        self.name.setFocus()
+        if not self.browser.db.pg:
+            work(self.browser.db.mysql_collations, self.loaded, self.failed)
 
     def loaded(self, choices):
         if self.browser.w.closed or self.dismissed:
@@ -80,7 +89,10 @@ class CreateDatabaseDialog(QDialog):
 
     def validate(self):
         self.submit.setEnabled(
-            bool(self.name.text().strip() and self.collation.count())
+            bool(
+                self.name.text().strip()
+                and (self.browser.db.pg or self.collation.count())
+            )
         )
 
     def reject(self):
@@ -92,7 +104,8 @@ class CreateDatabaseDialog(QDialog):
             return
         self.busy = False
         self.setEnabled(True)
-        self.note.setText(tr(str(error)))
+        self.note.setTextFormat(Qt.PlainText)
+        bind(self.note, str(error))
         self.note.show()
 
     def create(self):
@@ -112,8 +125,12 @@ class CreateDatabaseDialog(QDialog):
             return
         self.accept()
         self.browser.w.search.clear()
-        self.browser.current = name
-        self.browser.reload()
+        if self.browser.db.pg:
+            # PostgreSQL 的连接不能原地切库。仅选中新库，双击另开连接。
+            self.browser.reload(select_database=name)
+        else:
+            self.browser.current = name
+            self.browser.reload()
 
 
 class DropDatabaseDialog(QDialog):
@@ -227,6 +244,12 @@ class Browser:
         self.toolbar.addSeparator()
         self.toolbar.tool("refresh-cw", "刷新对象", w.reload)
         heading = row(self.path, None, pad=6)
+        if self.db.pg:
+            self.new_database = btn(
+                "新建数据库", self.create_database, "primary", "plus"
+            )
+            heading.layout().addWidget(self.new_database)
+            self.update_create_database()
         self.page = box(
             self.toolbar,
             heading,
@@ -261,6 +284,17 @@ class Browser:
         self.targets = []
         self.nodes = {}
         self.last = None
+
+    def update_create_database(self):
+        self.new_database.setEnabled(
+            not self.db.p.get("readonly") and not self.db.manual
+        )
+
+    def create_database(self):
+        self.db.writable()
+        if self.db.manual:
+            raise ValueError(tr("请先结束手动事务"))
+        CreateDatabaseDialog(self).load()
 
     def create_table(self, database):
         from clickhouse_ui import CreateTable
@@ -341,11 +375,15 @@ class Browser:
                         menu.setToolTipsVisible(True)
                 menu.popup(view.viewport().mapToGlobal(pos))
                 return
-        if view is self.tree and item is self.root and self.w.p["kind"] == "MySQL":
+        if (
+            view is self.tree
+            and item is self.root
+            and self.w.p["kind"] in ("MySQL", "PostgreSQL")
+        ):
             menu = QMenu(view)
             menu.setAttribute(Qt.WA_DeleteOnClose)
             action = menu.addAction(
-                tr("新建数据库") + "…", lambda: CreateDatabaseDialog(self).load()
+                tr("新建数据库") + "…", lambda: guard(self.create_database)
             )
             action.setEnabled(not self.w.p.get("readonly") and not self.db.manual)
             menu.popup(view.viewport().mapToGlobal(pos))
@@ -402,6 +440,9 @@ class Browser:
 
     def start(self, title, focus=True):
         self.version += 1
+        if self.db.pg:
+            self.new_database.setVisible(title == "可用数据库")
+            self.update_create_database()
         self.targets = []
         bind(self.path, title)
         bind(self.note, "正在读取…")
@@ -442,7 +483,7 @@ class Browser:
             elif isinstance(t, str):
                 self.grid.item(i, 0).setIcon(appearance.icon("database"))
 
-    def reload(self, select_table=None):
+    def reload(self, select_table=None, *, select_database=None):
         self.tree.clear()
         self.nodes = {}
         self.last = None
@@ -477,7 +518,11 @@ class Browser:
             for k, p in self.w.app.store.profiles.items():
                 if k != self.w.p["id"] and p["kind"] != "SSH":
                     self.node(self.tree, p["name"], "profile", k, "server")
-            if self.current in self.nodes:
+            if select_database in self.nodes:
+                self.listing()
+                self.tree.setCurrentItem(self.nodes[select_database])
+                self.grid.selectRow(self.targets.index(select_database))
+            elif self.current in self.nodes:
                 self.browse(self.current, select_table=select_table)
             else:
                 self.listing()
