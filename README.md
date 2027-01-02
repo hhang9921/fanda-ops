@@ -4,7 +4,7 @@
 
 帆搭运维是一款在本机运行的桌面运维工具。在同一个窗口里，你可以用 SSH 登录 Linux 服务器、用 SFTP 编辑配置文件，也可以连接 MySQL、PostgreSQL、ClickHouse 和 Redis，查询数据、调整表结构或比对两个库的差异。
 
-[下载安装包](https://github.com/hhang9921/fanda-ops/releases) · [安装与首次连接](#安装与首次连接) · [界面实览](#界面实览) · [常用操作](#常用操作) · [从源码启动](#从源码启动)
+[下载最新版](https://github.com/hhang9921/fanda-ops/releases/latest) · [安装与首次连接](#安装与首次连接) · [界面实览](#界面实览) · [常用操作](#常用操作) · [从源码启动](#从源码启动)
 
 ![深色工作台中展示服务器、数据库和两个在线会话](docs/客户端截图/工作台示例-深色.png)
 
@@ -19,10 +19,16 @@
 
 ## 安装与首次连接
 
-从 [GitHub Releases](https://github.com/hhang9921/fanda-ops/releases) 选择与你的系统匹配的安装包。使用安装包无需安装 Python。不同版本的功能和支持平台以对应发布说明为准。
+选择对应平台直接下载最新版本，无需单独安装 Python。[查看更新说明](https://github.com/hhang9921/fanda-ops/releases/latest) · [历史版本](https://github.com/hhang9921/fanda-ops/releases)
 
-- **macOS Intel**　双击 `帆搭运维-macOS-x86_64.dmg`，将帆搭运维拖到 Applications，复制完成后推出映像，从「应用程序」启动。该构建使用本地临时签名，未经 Apple 公证。
-- **Windows 10 / 11 x64**　完整解压 `帆搭运维-Windows-10-11-x64.zip`，运行顶层的 `帆搭运维.exe`。Windows 包已做静态检查，尚未实机验收。
+| 平台 | 下载最新版 |
+| --- | --- |
+| Mac Intel | [fanda-ops-intel.dmg](https://github.com/hhang9921/fanda-ops/releases/latest/download/fanda-ops-intel.dmg) |
+| Mac M 系列（Apple Silicon） | [fanda-ops-mac-m.dmg](https://github.com/hhang9921/fanda-ops/releases/latest/download/fanda-ops-mac-m.dmg) |
+| Windows 10 / 11 x64 | [fanda-ops-windows-10-11-x64.zip](https://github.com/hhang9921/fanda-ops/releases/latest/download/fanda-ops-windows-10-11-x64.zip) |
+
+- **Mac**　在苹果菜单的「关于本机」中查看芯片或处理器型号。打开对应的 DMG，将帆搭运维拖到「应用程序」，推出映像后启动。两个版本均使用本地临时签名，未经 Apple 公证。
+- **Windows**　完整解压 ZIP，打开解压后的文件夹，运行 `帆搭运维.exe`。
 
 首次打开时最近连接为空。点击「新建 SSH 连接」或「新建数据库连接」，填写地址、端口及认证信息，测试成功后保存。首次连接 SSH 时，先向服务器管理员核对主机指纹。
 
