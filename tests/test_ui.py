@@ -51,7 +51,7 @@ def right_close(tabs, index):
 
 def test_windows(win, app):
     assert all(b.y() - a.y() - a.height() == 5 for a, b in zip(win.rail, win.rail[1:]))
-    assert all(b.size() == QSize(196, 46) for b in win.rail)
+    assert all(b.size() == QSize(48, 46) for b in win.rail)
     capture(win.rail[0].parentWidget(), "左侧导航")
     for i in (0, 1, 2, 4):
         win.rail[i].click()
@@ -1646,7 +1646,7 @@ def test_legacy_secret(win, app):
 def test_exit_connected_without_prompt(win):
     from unittest.mock import Mock
 
-    pane = Mock()
+    pane = Mock(spec=["shutdown"], pending_writes=0, editors={})
     win.active["connected"] = pane
     assert win.close()
     pane.shutdown.assert_called_once()
@@ -1901,6 +1901,7 @@ def test_redis_details(red, win, app, monkeypatch):
     assert r.get(doc) == b"updated" and 0 < r.ttl(doc) <= 900
     detail.ttl.setText("120")
     detail.change_ttl()
+    until(app, lambda: w.isEnabled())
     assert 0 < r.ttl(doc) <= 120
     long = open_key(b"message:long")
     assert (
@@ -1935,8 +1936,10 @@ def test_redis_details(red, win, app, monkeypatch):
         write_member(red, key, "list", listing.rows[1], "conflict")
     listing.name.setText("orders:renamed")
     listing.rename.click()
+    until(app, lambda: w.isEnabled())
     assert r.exists("orders:renamed") and not r.exists(key)
     listing.remove.click()
+    until(app, lambda: w.isEnabled())
     assert not r.exists("orders:renamed")
     until(app, lambda: doc in w.loaded)
     r.delete(doc, "message:long", "message:welcome")
@@ -2255,6 +2258,11 @@ def test_sidebar_and_header(win, app):
     from PySide6.QtTest import QTest
 
     ws = win.workspace
+    assert ws.rail.width() == 68 and ws.fold.toolTip() == "展开侧栏"
+    assert all(not b.text() and b.toolTip() for b in win.rail)
+    ws.fold.click()
+    app.processEvents()
+    assert ws.rail.width() == 216
     assert [b.text().strip() for b in win.rail] == [
         "工作台",
         "服务器管理",
@@ -3033,3 +3041,272 @@ def test_pg_tool_database_lists_and_routing(win, app, monkeypatch):
         until(app, lambda: tool.sql.left.session and tool.sql.right.session)
         assert [w.d.raw.info.dbname for w in tool.endpoints()] == names
     assert len(win.active) == 2
+
+
+def test_sftp_create_entries(localhost, win, app, tmp_path, monkeypatch):
+    p, store = localhost
+    p.update(id=uid(), kind="SSH", name="本地测试", monitor=False)
+    parent = tmp_path / "workspace"
+    parent.mkdir()
+    win.attach(p, connect_ssh(p, " space ", store))
+    w = next(iter(win.active.values()))
+    until(app, lambda: w.cwd == "/")
+    w.refresh("/workspace")
+    until(app, lambda: w.cwd == "/workspace")
+    assert w.files.rowCount() == 0
+    file, folder, separator, copy = w.files.actions()
+    assert [file.text(), folder.text(), copy.text()] == [
+        "新建文件",
+        "新建文件夹",
+        "复制所选行",
+    ]
+    assert separator.isSeparator()
+    errors = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: errors.append(args[2]))
+    names = iter(
+        [None, "../outside", "项目 目录", ".env.example", ".env.example", "项目 目录"]
+    )
+    monkeypatch.setattr("terminal.ask", lambda _: next(names))
+    file.trigger()
+    assert not errors
+    folder.trigger()
+    assert len(errors) == 1 and not (tmp_path / "outside").exists()
+    folder.trigger()
+    until(app, lambda: "/workspace/项目 目录" in w.browser.nodes)
+    assert w.selected()[0] == "/workspace/项目 目录"
+    file.trigger()
+    until(app, lambda: w.files.rowCount() == 2)
+    assert w.selected()[0] == "/workspace/.env.example"
+    target = parent / ".env.example"
+    assert target.read_bytes() == b""
+    target.write_text("keep")
+    file.trigger()
+    until(app, lambda: len(errors) == 2)
+    folder.trigger()
+    until(app, lambda: len(errors) == 3)
+    assert errors[1:] == ["同名文件或文件夹已存在"] * 2
+    assert target.read_text() == "keep"
+
+
+def test_nonblocking_remote_editor(localhost, win, app, tmp_path, monkeypatch):
+    import terminal
+    from threading import Event, get_ident
+
+    p, store = localhost
+    p.update(id=uid(), kind="SSH", name="demo", monitor=False)
+    path = tmp_path / "sample.txt"
+    path.write_text("before")
+    win.attach(p, connect_ssh(p, " space ", store))
+    w = next(iter(win.active.values()))
+    until(app, lambda: any(e.filename == path.name for e in w.entries))
+
+    def edit_file():
+        w.files.selectRow(
+            next(i for i, e in enumerate(w.entries) if e.filename == path.name)
+        )
+        w.fileopen()
+        until(app, lambda: bool(w.editors))
+        return w.editors["/sample.txt"]
+
+    dlg = edit_file()
+    assert not dlg.isModal()
+    dlg.text.selectAll()
+    dlg.text.insertPlainText("after")
+    release = Event()
+    save = terminal.savefile
+    threads = []
+
+    def slow(*args):
+        threads.append(get_ident())
+        assert release.wait(5)
+        return save(*args)
+
+    monkeypatch.setattr(terminal, "savefile", slow)
+    try:
+        dlg.save_button.click()
+        dlg.save()
+        until(app, lambda: bool(threads))
+        assert len(threads) == 1 and threads[0] != get_ident()
+        assert w.pending_writes == 1 and dlg.text.isReadOnly()
+        assert not win.close() and not win.exiting
+        assert not dlg.close()
+        win.nav(0)
+        app.processEvents()
+        assert win.stack.currentIndex() == 0
+    finally:
+        release.set()
+    until(app, lambda: not w.editors)
+    assert path.read_text() == "after" and win.stack.currentIndex() == 0
+    win.nav(1)
+    dlg = edit_file()
+    dlg.text.selectAll()
+    dlg.text.insertPlainText("unsaved draft")
+    path.write_text("external")
+    dlg.save_button.click()
+    until(app, lambda: not dlg.saving)
+    assert dlg.text.toPlainText() == "unsaved draft" and not dlg.text.isReadOnly()
+    assert dlg.save_button.isEnabled() and "草稿已保留" in dlg.message.text()
+    assert path.read_text() == "external"
+    monkeypatch.setattr("terminal.confirm", lambda _: True)
+    dlg.reject()
+
+
+def test_async_upload_destination(localhost, win, app, monkeypatch, tmp_path):
+    from threading import get_ident, Event
+
+    p, store = localhost
+    p.update(id=uid(), kind="SSH", name="demo", monitor=False)
+    src = tmp_path / "data" / "input.txt"
+    src.write_text("new")
+    (tmp_path / "input.txt").write_text("original")
+    win.attach(p, connect_ssh(p, " space ", store))
+    w = next(iter(win.active.values()))
+    until(app, lambda: w.cwd == "/")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(src), ""))
+    threads = []
+    release = Event()
+    stat = w.s.lstat
+
+    def slow(path):
+        threads.append(get_ident())
+        assert release.wait(5)
+        return stat(path)
+
+    monkeypatch.setattr(w.s, "lstat", slow)
+
+    def choose(title, fields, *args):
+        fields[-1][1].setCurrentIndex(1)
+        return True
+
+    monkeypatch.setattr("terminal.form", choose)
+    monkeypatch.setattr("terminal.ask", lambda _: "copy.txt")
+    try:
+        w.transfer(True)
+        until(app, lambda: bool(threads))
+        assert threads[0] != get_ident()
+        win.nav(0)
+        w.refresh("/data")
+    finally:
+        release.set()
+    until(app, lambda: not w.checking_upload and not win.jobs and w.cwd == "/data")
+    assert win.stack.currentIndex() == 0
+    assert (tmp_path / "copy.txt").read_text() == "new"
+    assert (tmp_path / "input.txt").read_text() == "original"
+
+
+def test_import_mapping_background(win, app, pair, tmp_path, monkeypatch):
+    from threading import get_ident
+
+    db, obj, _ = pair
+    db.p.update(name="导入", id=uid())
+    win.attach(db.p, db)
+    pane = next(iter(win.active.values()))
+    page = pane.open_table(obj)
+    until(app, lambda: page.rows)
+    source = tmp_path / "example.csv"
+    source.write_text("id,note\n5,test\n")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(source), ""))
+    threads = []
+    columns = db.columns
+
+    def read(table):
+        threads.append(get_ident())
+        return columns(table)
+
+    monkeypatch.setattr(db, "columns", read)
+    dialogs = []
+
+    def mapping(title, fields, *args):
+        dialogs.append((get_ident(), fields[0][1].rowCount()))
+        return False
+
+    monkeypatch.setattr("database_ui.form", mapping)
+    page.exchange(True)
+    until(app, lambda: dialogs)
+    assert threads and all(t != get_ident() for t in threads)
+    assert dialogs == [(get_ident(), 2)] and page.isEnabled() and not win.jobs
+
+
+def test_sql_script_ui(win, app, pair, monkeypatch):
+    d, a, b = pair
+    d.p.update(name="test", id=uid())
+    win.attach(win.store.save(d.p), d)
+    pane = next(iter(win.active.values()))
+    until(app, lambda: pane.tree.topLevelItemCount() > 0)
+    prompts = []
+    monkeypatch.setattr("database_ui.confirm", lambda msg: prompts.append(msg) or True)
+    pane.query(
+        f"BEGIN;\nINSERT INTO {d.name(b)} (id) VALUES (10);\nCOMMIT;",
+        database=d.p["db"] if d.pg else a[0],
+    )
+    w = pane.tabs.currentWidget()
+    w.script.moveCursor(QTextCursor.End)
+    run = w.tools.buttons["run"]
+    run.click()
+    until(app, lambda: w.summary.rowCount() == 3)
+    assert len(prompts) == 1 and w.output.currentWidget() is w.summary
+    assert w.summary.item(2, 1).text() == "OK" and not d.manual
+    assert d.run("SELECT id FROM " + d.name(b))[1][0][0] == 10
+    if d.pg:
+        d.run(
+            "CREATE TEMP TABLE base_rate_limits (created_at timestamp, updated_at timestamp)"
+        )
+        w.script.setPlainText("""BEGIN;
+
+SET LOCAL lock_timeout = '3s';
+
+ALTER TABLE base_rate_limits
+    ALTER COLUMN created_at SET DEFAULT statement_timestamp(),
+    ALTER COLUMN updated_at SET DEFAULT statement_timestamp();
+
+COMMIT;""")
+        w.script.moveCursor(QTextCursor.End)
+        run.click()
+        until(app, lambda: w.summary.rowCount() == 4)
+        assert w.summary.item(3, 1).text() == "OK" and len(prompts) == 2
+        capture(win, "SQL脚本摘要")
+    w.script.setPlainText("BEGIN; SELECT * FROM missing_table; COMMIT;")
+    run.click()
+    until(app, lambda: w.output.currentWidget() is w.messages)
+    assert "本次事务已回滚" in w.messages.toPlainText() and not d.manual
+    assert w.summary.rowCount() == 2
+    w.script.setPlainText("SELECT 1; SELECT 2;")
+    cursor = w.script.textCursor()
+    cursor.setPosition(0)
+    cursor.setPosition(9, QTextCursor.KeepAnchor)
+    w.script.setTextCursor(cursor)
+    run.click()
+    until(app, lambda: w.summary.rowCount() == 1)
+    assert w.results.values[1][0][0] == 1
+    w.script.moveCursor(QTextCursor.End)
+    run.menu().actions()[2].trigger()
+    until(app, lambda: w.summary.rowCount() == 1)
+    assert w.results.values[1][0][0] == 2
+
+    # Transactions opened by the menu and by SQL share the same connection.
+    action_name = "开始事务"
+
+    def choose():
+        menu = QApplication.activePopupWidget()
+        menu.close()
+        next(
+            action for action in menu.actions() if action.text() == action_name
+        ).trigger()
+
+    QTimer.singleShot(0, choose)
+    w.tools.buttons["settings"].click()
+    until(app, lambda: pane.script_page is None)
+    assert d.manual and "手动事务" in w.transaction_label.text()
+    w.script.setPlainText("ROLLBACK;")
+    run.click()
+    until(app, lambda: pane.script_page is None)
+    assert not d.manual
+    w.script.setPlainText("BEGIN;")
+    run.click()
+    until(app, lambda: pane.script_page is None)
+    assert d.manual
+    action_name = "回滚"
+    QTimer.singleShot(0, choose)
+    w.tools.buttons["settings"].click()
+    until(app, lambda: pane.script_page is None)
+    assert not d.manual and w.transaction_label.text() == "自动提交"

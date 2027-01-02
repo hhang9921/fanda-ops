@@ -12,7 +12,7 @@ class Workspace(QWidget):
         super().__init__()
         self.setObjectName("layoutGroup")
         self.main = main
-        self.collapsed = False
+        self.collapsed = True
         self.overlay = False
         self.current_layout = None
         self.stack = main.stack

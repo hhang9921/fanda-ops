@@ -1041,6 +1041,27 @@ class Main(appearance.Frame):
         )
         return actions
 
+    def write_async(self, pane, fn, done, failed=warn):
+        """Keep the owning session alive while a short remote write is in flight."""
+        pane.pending_writes += 1
+
+        def finish(callback, result):
+            pane.pending_writes -= 1
+            if not pane.closed:
+                callback(result)
+
+        work(fn, lambda value: finish(done, value), lambda error: finish(failed, error))
+
+    def can_leave(self, panes):
+        if any(getattr(p, "pending_writes", 0) for p in panes):
+            self.statusBar().showMessage(tr("正在写入，请稍后再关闭或重连"), 5000)
+            return False
+        return not any(
+            dialog.text.document().isModified()
+            for p in panes
+            for dialog in getattr(p, "editors", {}).values()
+        ) or confirm("远程文件有未保存的修改，放弃修改？")
+
     def disconnect_profile(self, i, k):
         panes = [w for w in self.active.values() if w.p["id"] == k]
         if not panes:
@@ -1050,6 +1071,8 @@ class Main(appearance.Frame):
         if confirm(
             f'关闭「{panes[0].p["name"]}」的 {len(panes)} 个会话？未保存的输入和事务可能丢失。'
         ):
+            if not self.can_leave(panes):
+                return
             for w in panes:
                 self.detach(i, w)
             self.redraw()
@@ -1311,6 +1334,9 @@ class Main(appearance.Frame):
             if self.jobs or self.design_writes:
                 conn.close()
                 raise ValueError("有任务正在使用连接，请先完成或取消任务")
+            if not self.can_leave([w]):
+                conn.close()
+                return
             tabs = self.tabs[i]
             position = tabs.indexOf(w)
             selected = tabs.currentWidget() is w
@@ -1333,7 +1359,7 @@ class Main(appearance.Frame):
         w = self.tabs[i].widget(j)
         if not w or not confirm("断开此会话？未保存的输入和事务可能丢失。"):
             return
-        if w.closed:
+        if w.closed or not self.can_leave([w]):
             return
         self.detach(i, w)
         self.redraw()
@@ -1510,8 +1536,20 @@ class Main(appearance.Frame):
         replay=None,
         journal=None,
         comparing=False,
+        file_transfer=False,
     ):
-        if self.jobs or self.design_writes:
+        if (
+            self.jobs
+            or self.design_writes
+            or (
+                not file_transfer
+                and any(
+                    getattr(w, "pending_writes", 0)
+                    for w in self.active.values()
+                    if hasattr(w, "d")
+                )
+            )
+        ):
             raise ValueError("已有任务运行中，请稍后再试")
         k = uid()
         ctl = {
@@ -1520,9 +1558,10 @@ class Main(appearance.Frame):
             "last": 0,
             "sync": journal is not None and journal.data["mode"] in (1, 2),
         }
-        for pane in self.active.values():
-            if hasattr(pane, "d"):
-                pane.setEnabled(False)
+        if not file_transfer:
+            for pane in self.active.values():
+                if hasattr(pane, "d"):
+                    pane.setEnabled(False)
         if journal:
             ctl["journal"] = journal
             journal.clock = time.monotonic()
@@ -1545,9 +1584,10 @@ class Main(appearance.Frame):
 
         def finish(result):
             self.jobs.pop(k, None)
-            for pane in self.active.values():
-                if hasattr(pane, "d"):
-                    pane.setEnabled(True)
+            if not file_transfer:
+                for pane in self.active.values():
+                    if hasattr(pane, "d"):
+                        pane.setEnabled(True)
             if comparing:
                 self.statusBar().clearMessage()
             if journal:
@@ -1579,7 +1619,11 @@ class Main(appearance.Frame):
             self.update_tasks()
 
         work(lambda: fn(tick), finish, finish)
-        if not background and not journal:
+        if file_transfer:
+            self.statusBar().showMessage(
+                title + " · " + tr("后台传输中，可在任务中心查看进度"), 5000
+            )
+        elif not background and not journal:
             self.nav(3)
 
     def update_tasks(self):
@@ -2113,6 +2157,9 @@ class Main(appearance.Frame):
 
     def closeEvent(self, e):
         if not self.exiting:
+            if not self.can_leave(self.active.values()):
+                e.ignore()
+                return
             self.scheduleclock.stop()
             if any(job["sync"] for job in self.jobs.values()) and not confirm(
                 "同步尚未结束，停止同步并退出？已提交的更改会保留。"

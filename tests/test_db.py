@@ -687,3 +687,93 @@ def test_rebuild_selected_table(pair):
         assert dest.page(b) == d.page(a)
     finally:
         dest.close()
+
+
+def test_sql_script(pair):
+    from sql_script import Script, statements
+
+    d, a, b = pair
+    table = d.name(b)
+
+    def run(sql):
+        return Script(statements(sql)).run(d, d.p["db"] if d.pg else a[0])
+
+    result = run(
+        "-- test;\nSTART TRANSACTION; INSERT INTO "
+        + table
+        + " (id,note) VALUES (2,'a;b'); SELECT note FROM "
+        + table
+        + "; COMMIT; -- end"
+    )
+    assert not result.error and len(result.entries) == 4
+    assert result.result[1][0][0] == "a;b" and not d.manual
+    result = run(f"BEGIN; DELETE FROM {table}; SELECT * FROM missing_table; COMMIT;")
+    assert (
+        result.error
+        and len(result.entries) == 3
+        and result.rollback == "本次事务已回滚"
+    )
+    assert not d.manual and d.query(f"SELECT id FROM {table}")[1][0][0] == 2
+    d.tx("BEGIN")
+    result = run(f"DELETE FROM {table}; SELECT * FROM missing_table; COMMIT;")
+    assert result.error and d.manual
+    d.tx("ROLLBACK")
+    assert not run(f"BEGIN; DELETE FROM {table}; ROLLBACK;").error
+    assert d.query(f"SELECT id FROM {table}")[1][0][0] == 2
+    if d.pg:
+        d.run(
+            f"ALTER TABLE {table} ADD COLUMN created_at timestamp, ADD COLUMN updated_at timestamp"
+        )
+        result = run(f"""BEGIN;
+SET LOCAL lock_timeout = '3s';
+ALTER TABLE {table}
+    ALTER COLUMN created_at SET DEFAULT statement_timestamp(),
+    ALTER COLUMN updated_at SET DEFAULT statement_timestamp();
+COMMIT;""")
+        assert not result.error and len(result.entries) == 4 and not d.manual
+        assert all(
+            d.run(
+                f"INSERT INTO {table} (id) VALUES (3) RETURNING created_at,updated_at"
+            )[1][0]
+        )
+    else:
+        with pytest.raises(ValueError, match="隐式提交"):
+            run(
+                f"BEGIN; DELETE FROM {table}; /* note */ ALTER TABLE {table} ADD COLUMN c int; COMMIT;"
+            )
+        assert not d.manual
+    d.p["readonly"] = True
+    with pytest.raises(ValueError, match="只读"):
+        run(f"SELECT 1; DELETE FROM {table}")
+
+
+def test_sql_script_cancel(pair, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from sql_script import Script, statements
+    import threading, time
+
+    d, _, b = pair
+    table = d.name(b)
+    delay = "pg_sleep" if d.pg else "SLEEP"
+    job = Script(
+        statements(
+            f"BEGIN; INSERT INTO {table} (id) VALUES (9); SELECT {delay}(5); COMMIT;"
+        )
+    )
+    started = threading.Event()
+    execute = d.execute_statement
+
+    def observe(part):
+        if part.read:
+            started.set()
+        return execute(part)
+
+    monkeypatch.setattr(d, "execute_statement", observe)
+    with ThreadPoolExecutor(1) as pool:
+        task = pool.submit(job.run, d, None)
+        assert started.wait(3)
+        time.sleep(0.2)
+        job.cancel(d)
+        report = task.result(timeout=3)
+    assert report.error and report.rollback == "本次事务已回滚"
+    assert not d.manual and d.query(f"SELECT id FROM {table}")[1] == []

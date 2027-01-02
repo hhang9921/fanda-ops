@@ -376,6 +376,92 @@ class Console(QPlainTextEdit):
         e.accept()
 
 
+class RemoteEditor(QDialog):
+    def __init__(self, session, path, text, version):
+        super().__init__(session)
+        self.session, self.path, self.version = session, path, version
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setWindowTitle(session.p["name"] + " · " + path)
+        self.resize(840, 560)
+        self.text = editor(text)
+        self.save_button = btn("保存", self.save, "primary")
+        self.cancel_button = btn("取消", self.reject)
+        self.message = raw_label("", "muted")
+        self.message.setWordWrap(True)
+        self.saving = False
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.text, 1)
+        layout.addWidget(self.message)
+        layout.addWidget(
+            row(
+                btn("另存草稿", self.local),
+                None,
+                self.cancel_button,
+                self.save_button,
+            )
+        )
+        QShortcut(QKeySequence.Save, self, activated=self.save)
+        self.finished.connect(lambda _: session.editors.pop(path, None))
+
+    def local(self):
+        out = QFileDialog.getSaveFileName(
+            self, tr("另存草稿"), posixpath.basename(self.path)
+        )[0]
+        if out:
+            text = self.text.toPlainText()
+            self.session.app.write_async(
+                self.session,
+                lambda: Path(out).write_text(text, encoding="utf-8"),
+                lambda _: self.session.app.statusBar().showMessage(
+                    tr("草稿已另存") + " · " + out, 4000
+                ),
+            )
+
+    def reject(self):
+        if self.saving:
+            return
+        if self.text.document().isModified() and not confirm(
+            "远程文件有未保存的修改，放弃修改？"
+        ):
+            return
+        super().reject()
+
+    def save(self):
+        session = self.session
+        if self.saving or session.closed or session.app.exiting:
+            return
+        text, path, version = self.text.toPlainText(), self.path, self.version
+        self.saving = True
+        self.save_button.setEnabled(False)
+        self.cancel_button.setEnabled(False)
+        self.text.setReadOnly(True)
+        self.message.setText(tr("正在保存到服务器…"))
+
+        def saved(_):
+            self.saving = False
+            self.text.document().setModified(False)
+            self.accept()
+            session.app.statusBar().showMessage(
+                tr("远程文件已保存") + " · " + path, 4000
+            )
+            if session.cwd == posixpath.dirname(path):
+                session.refresh(session.cwd)
+
+        def failed(error):
+            self.saving = False
+            self.text.setReadOnly(False)
+            self.save_button.setEnabled(True)
+            self.cancel_button.setEnabled(True)
+            self.message.setText(tr("保存失败，草稿已保留") + " · " + str(error))
+
+        session.app.write_async(
+            session,
+            lambda: session.fs(lambda s: savefile(s, path, text, version)),
+            saved,
+            failed,
+        )
+
+
 class Terminal(QWidget):
     def __init__(self, app, p, t):
         super().__init__()
@@ -383,6 +469,10 @@ class Terminal(QWidget):
         self.p = p
         self.t = t
         self.s = None
+        self.pending_writes = 0
+        self.editors = {}
+        self.opening = set()
+        self.checking_upload = False
         self.closed = False
         self.busy = False
         self.prev = None
@@ -615,7 +705,7 @@ class Terminal(QWidget):
                 raise ValueError("SFTP 未就绪")
             return fn(self.s)
 
-    def refresh(self, path, automatic=False):
+    def refresh(self, path, automatic=False, *, select=None):
         if self.closed:
             return
         self.generation += 1
@@ -626,6 +716,12 @@ class Terminal(QWidget):
                 return
             self.cwd, self.entries = r
             self.browser.display_directory()
+            if select is not None:
+                for i, entry in enumerate(self.entries):
+                    if entry.filename == select:
+                        self.files.setCurrentCell(i, 0)
+                        self.files.scrollToItem(self.files.item(i, 0))
+                        break
 
         def failed(error):
             if self.closed or gen != self.generation:
@@ -653,12 +749,48 @@ class Terminal(QWidget):
             raise ValueError("请选择文件")
         return posixpath.join(self.cwd, self.entries[i].filename), self.entries[i]
 
+    def create_entry(self, directory):
+        parent = self.cwd
+        if self.closed or not self.s or parent == ".":
+            raise ValueError("SFTP 未就绪")
+        title = tr("新建文件夹" if directory else "新建文件")
+        name = ask(f"{title} · {parent}")
+        if name is None or self.closed:
+            return
+        if not name.strip() or name in (".", "..") or "/" in name or "\x00" in name:
+            raise ValueError(tr("请输入有效名称，不要包含路径"))
+
+        path = posixpath.join(parent, name)
+
+        def create(s):
+            try:
+                if directory:
+                    s.mkdir(path)
+                else:
+                    s.open(path, "wx").close()
+            except OSError as error:
+                # SFTP v3 may report a generic failure for an existing path.
+                try:
+                    s.lstat(path)
+                except OSError:
+                    raise error
+                raise ValueError(tr("同名文件或文件夹已存在")) from error
+
+        def created(_):
+            if not self.closed and self.cwd == parent:
+                self.refresh(parent, select=name)
+
+        self.app.write_async(self, lambda: self.fs(create), created)
+
     def actions(self):
-        x = combo(["新建目录", "新建文件", "重命名", "权限", "删除"])
+        options = ["新建文件夹", "新建文件", "重命名", "权限", "删除"]
+        x = choice(options)
         if not form("远程操作", [("操作", x)]):
             return
-        cmd = x.currentText()
-        path = self.cwd if cmd.startswith("新建") else self.selected()[0]
+        cmd = x.currentData()
+        if cmd in ("新建文件夹", "新建文件"):
+            return self.create_entry(cmd == "新建文件夹")
+        path = self.selected()[0]
         if cmd == "删除":
             if not confirm("确认删除远端对象？\n" + path):
                 return
@@ -670,12 +802,12 @@ class Terminal(QWidget):
                 return
             new = posixpath.join(self.cwd, v)
             fn = {
-                "新建目录": lambda s: s.mkdir(new),
-                "新建文件": lambda s: s.open(new, "wx").close(),
                 "重命名": lambda s: s.rename(path, new),
                 "权限": lambda s: s.chmod(path, int(v, 8)),
             }[cmd]
-        work(lambda: self.fs(fn), lambda _: self.refresh(self.cwd))
+        self.app.write_async(
+            self, lambda: self.fs(fn), lambda _: self.refresh(self.cwd)
+        )
 
     def fileopen(self):
         path, e = self.selected()
@@ -685,53 +817,61 @@ class Terminal(QWidget):
         if not stat.S_ISREG(e.st_mode):
             raise ValueError("仅支持编辑普通文件，请先定位链接目标")
 
+        if path in self.editors:
+            dialog = self.editors[path]
+            dialog.showNormal()
+            dialog.raise_()
+            dialog.activateWindow()
+            return
+        if path in self.opening:
+            return
+        self.opening.add(path)
+
         def show(result):
-            text, version = result
-            w = editor(text)
-            w.setMinimumHeight(470)
+            self.opening.discard(path)
+            if self.closed or self.app.exiting:
+                return
+            if isinstance(result, Exception):
+                return warn(result)
+            dialog = RemoteEditor(self, path, *result)
+            self.editors[path] = dialog
+            dialog.show()
 
-            def local():
-                out = QFileDialog.getSaveFileName(self, "另存草稿", e.filename)[0]
-                if out:
-                    Path(out).write_text(w.toPlainText())
-
-            def save():
-                nonlocal version
-                version = self.fs(lambda s: savefile(s, path, w.toPlainText(), version))
-                w.document().setModified(False)
-                self.refresh(self.cwd)
-
-            while form(path, [("", w), ("", btn("另存草稿", local))], "保存", 840):
-                try:
-                    save()
-                    return
-                except Exception as ex:
-                    warn(ex)
-                    w.setParent(None)
-
-        work(lambda: self.fs(lambda s: readfile(s, path)), show)
+        work(lambda: self.fs(lambda s: readfile(s, path)), show, show)
 
     def transfer(self, upload):
-        if upload:
-            local = QFileDialog.getOpenFileName(self, "上传文件")[0]
-            path = posixpath.join(self.cwd, Path(local).name)
-        else:
-            path, e = self.selected()
-            local = QFileDialog.getSaveFileName(self, "下载", e.filename)[0]
+        if not upload:
+            path, entry = self.selected()
+            local = QFileDialog.getSaveFileName(self, "下载", entry.filename)[0]
+            if local:
+                self.start_transfer(False, local, path, download_size=entry.st_size)
+            return
+        if self.checking_upload:
+            return
+        parent = self.cwd
+        local = QFileDialog.getOpenFileName(self, "上传文件")[0]
         if not local:
             return
-        expected = None
-        if upload:
-            try:
-                existing = self.fs(lambda s: s.lstat(path))
-            except FileNotFoundError:
+        path = posixpath.join(parent, Path(local).name)
+        self.checking_upload = True
+        self.app.statusBar().showMessage(tr("正在检查远程文件…"), 4000)
+
+        def checked(existing):
+            self.checking_upload = False
+            if self.closed or self.app.exiting:
+                return
+            destination = path
+            expected = None
+            if isinstance(existing, FileNotFoundError):
                 pass
+            elif isinstance(existing, Exception):
+                return warn(existing)
             else:
                 if not stat.S_ISREG(existing.st_mode):
                     raise ValueError("目标不是普通文件")
                 choice = combo(["跳过", "另存为", "覆盖"])
                 if (
-                    not form("同名文件", [("操作", choice)])
+                    not form("同名文件", [("", raw_label(path)), ("操作", choice)])
                     or not choice.currentIndex()
                 ):
                     return
@@ -739,11 +879,18 @@ class Terminal(QWidget):
                     name = ask("新文件名")
                     if not name or "/" in name or name in (".", ".."):
                         return
-                    path = posixpath.join(self.cwd, name)
+                    destination = posixpath.join(parent, name)
                 elif confirm("覆盖远端文件 " + path + "？"):
                     expected = (existing.st_size, existing.st_mtime, existing.st_mode)
                 else:
                     return
+            self.start_transfer(True, local, destination, expected)
+
+        work(lambda: self.fs(lambda s: s.lstat(path)), checked, checked)
+
+    def start_transfer(self, upload, local, path, expected=None, download_size=None):
+        if self.closed or self.app.exiting:
+            return
 
         def task(tick):
             with self.t.open_sftp_client() as s:
@@ -782,18 +929,21 @@ class Terminal(QWidget):
                     try:
                         with open(tmp, "xb") as f:
                             s.getfo(path, f, callback=cb, prefetch=False)
-                        if tmp.stat().st_size != e.st_size:
+                        if tmp.stat().st_size != download_size:
                             raise ValueError("文件大小变化，请重试")
                         os.replace(tmp, local)
                     finally:
                         tmp.unlink(missing_ok=True)
             return "完成"
 
-        self.app.job(
-            ("上传 " if upload else "下载 ") + posixpath.basename(path),
-            task,
-            lambda: self.refresh(self.cwd),
-        )
+        title = ("上传 " if upload else "下载 ") + posixpath.basename(path)
+
+        def completed():
+            self.app.statusBar().showMessage(title + " · " + tr("完成"), 4000)
+            if upload and self.cwd == posixpath.dirname(path):
+                self.refresh(self.cwd)
+
+        self.app.job(title, task, completed, file_transfer=True)
 
     def shutdown(self):
         self.closed = True

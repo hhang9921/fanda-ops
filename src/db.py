@@ -4,6 +4,7 @@ from copy import copy
 from remote import Tunnel, connect_ssh
 
 from store import display
+from sql_script import statements
 
 
 class DB:
@@ -69,7 +70,7 @@ class DB:
                 # Pass the original UTF-8 bytes without stripping or normalizing.
                 if isinstance(password, str):
                     kw["password"] = password.encode("utf-8")
-                self.raw = pymysql.connect(
+                self._mysql_options = dict(
                     **kw,
                     user=p["user"],
                     database=p["db"] or None,
@@ -79,6 +80,7 @@ class DB:
                     charset="utf8mb4",
                     ssl=ssl.create_default_context(cafile=ca) if tls else None,
                 )
+                self.raw = pymysql.connect(**self._mysql_options)
                 if tls and not self.raw._secure:
                     raise ValueError("TLS 未启用")
                 if p.get("readonly"):
@@ -237,29 +239,24 @@ class DB:
         )[1]
 
     def query(self, sql):
-        import sqlparse
-
-        if not sqlparse.split(sql):
+        parts = statements(sql)
+        if not parts:
             raise ValueError("缺少查询语句")
-        if (
-            self.manual
-            and not self.pg
-            and re.match(
-                r"^\s*(alter|create|drop|truncate|rename|grant|revoke)\b", sql, re.I
-            )
-        ):
-            raise ValueError("MySQL DDL 可能隐式提交，请先结束事务")
-        if self.p.get("readonly") and not re.match(
-            r"^\s*(select|show|describe)\b", sql, re.I
-        ):
-            raise ValueError("只读模式仅允许查询")
-        if len(sqlparse.split(sql)) != 1:
+        if len(parts) != 1:
             raise ValueError("请选中一条语句执行")
-        if re.match(
-            r"^(begin|start\s+transaction|commit|rollback)\b", sql.strip(), re.I
-        ):
-            raise ValueError("请使用事务按钮控制事务")
-        if self.pg and re.match(r"^select\b", sql.strip(), re.I):
+        return self.execute_statement(parts[0])
+
+    def execute_statement(self, part):
+        with self.lock:
+            part.check(self, self.manual)
+            if part.action:
+                self.tx(part.action)
+                return ["影响行数"], [(0,)]
+            return self._query(part)
+
+    def _query(self, part):
+        sql = part.sql
+        if self.pg and re.match(r"^SELECT\b", part.code):
             with self.lock, self.raw.transaction(), self.raw.cursor(
                 "jl_" + uuid.uuid4().hex
             ) as c:
@@ -282,6 +279,12 @@ class DB:
         with self.lock:
             if self.manual == (action == "BEGIN"):
                 raise ValueError("当前事务状态不允许执行此操作")
+            if (
+                self.pg
+                and action == "COMMIT"
+                and self.raw.info.transaction_status.name == "INERROR"
+            ):
+                raise ValueError("事务已失败，请先回滚")
             self.run(action)
             self.manual = action == "BEGIN"
 
@@ -289,10 +292,14 @@ class DB:
         if self.pg:
             self.raw.cancel()
         else:
-            import socket
+            import pymysql
 
-            if self.raw._sock:
-                self.raw._sock.shutdown(socket.SHUT_RDWR)
+            # Keep the data connection alive so the script can still roll back.
+            with pymysql.connect(**self._mysql_options) as control:
+                if self.p.get("tls") and not control._secure:
+                    raise ValueError("TLS 未启用")
+                with control.cursor() as cursor:
+                    cursor.execute("KILL QUERY %s", (self.raw.thread_id(),))
 
     @contextmanager
     def transaction(self):

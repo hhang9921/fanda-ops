@@ -4,6 +4,7 @@ import posixpath
 import stat
 import time
 
+from PySide6.QtGui import QAction
 from PySide6.QtSvg import QSvgRenderer
 from ui import (
     ROOT,
@@ -90,6 +91,21 @@ class FilePanel(QWidget):
             lambda item, _: terminal.refresh(item.data(0, Qt.UserRole))
         )
         self.files = table()
+        copy = self.files.actions()[0]
+        self.create_actions = []
+        for title, directory in (("新建文件", False), ("新建文件夹", True)):
+            action = bind(QAction(self.files), title)
+            action.setEnabled(False)
+            action.triggered.connect(
+                lambda checked=False, folder=directory: guard(
+                    terminal.create_entry, folder
+                )
+            )
+            self.files.insertAction(copy, action)
+            self.create_actions.append(action)
+        separator = QAction(self.files)
+        separator.setSeparator(True)
+        self.files.insertAction(copy, separator)
         self.files.setProperty("fileTypes", True)
         self.files.setShowGrid(False)
         self.files.setWordWrap(False)
@@ -243,6 +259,8 @@ class FilePanel(QWidget):
         node.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicatorWhenChildless)
 
     def display_directory(self):
+        for action in self.create_actions:
+            action.setEnabled(True)
         t = self.session
         self.path.setText(t.cwd)
         self.history = [t.cwd] + [p for p in self.history if p != t.cwd][:29]

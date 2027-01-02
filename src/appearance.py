@@ -144,11 +144,11 @@ def stylesheet():
     QPushButton#nav:checked {{color:@accent;background:rgba({active.red()},{active.green()},{active.blue()},23);font-weight:600}}
     """
     arrow = (ROOT / "icons" / ("down-" + theme + ".svg")).as_posix()
-    base += (
-        'QComboBox::down-arrow {width:14px;height:14px;image:url("'
-        + arrow
-        + '")}'
-    )
+    base += 'QComboBox::down-arrow {width:14px;height:14px;image:url("' + arrow + '")}'
+    base += f"""
+    QToolButton#scriptRun::menu-button {{border:0;background:transparent;width:14px}}
+    QToolButton#scriptRun::menu-arrow {{width:12px;height:12px;image:url("{arrow}")}}
+    """
     suffix = "-light" if theme == "light" else ""
     for state in ("open", "closed"):
         path = (ROOT / "icons" / f"tree-{state}{suffix}.svg").as_posix()

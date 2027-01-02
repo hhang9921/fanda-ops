@@ -485,17 +485,30 @@ class RedisKey(QWidget):
         value = self.current_text()
         if not confirm(f"确认写入 db{self.db.redis_index} / {display(self.key)}？"):
             return
-        write_member(self.db, self.key, self.kind, self.old, value, self.field.text())
-        self.load(self.pages, force=True)
+        db, key, kind, old, field = (
+            self.db,
+            self.key,
+            self.kind,
+            self.old,
+            self.field.text(),
+        )
+        self.pane.redis_write(
+            lambda: write_member(db, key, kind, old, value, field),
+            lambda _: self.load(self.pages, force=True),
+        )
 
     def delete_row(self, i):
         if not confirm(f"从 {display(self.key)} 删除此成员？"):
             return
-        write_member(self.db, self.key, self.kind, self.rows[i])
-        if not self.db.raw.exists(self.key):
-            self.removed()
-        else:
-            self.load(force=True)
+        db, key, kind, old = self.db, self.key, self.kind, self.rows[i]
+
+        def remove():
+            write_member(db, key, kind, old)
+            return db.raw.exists(key)
+
+        self.pane.redis_write(
+            remove, lambda exists: self.load(force=True) if exists else self.removed()
+        )
 
     def rename_key(self):
         self.db.writable()
@@ -508,33 +521,46 @@ class RedisKey(QWidget):
                 and tab.db.redis_index == self.db.redis_index
             ):
                 raise ValueError("请先关闭同名键的标签页")
-        if not new or not self.db.raw.renamenx(self.key, new):
+        if not new:
             raise ValueError("目标键已存在或名称为空")
-        self.key = new
-        self.rename.setEnabled(False)
-        self.pane.tabs.setTabText(self.pane.tabs.indexOf(self), self.title())
-        self.pane.tabs.setTabToolTip(self.pane.tabs.indexOf(self), display(new))
-        self.pane.reload()
+        db, key = self.db, self.key
+
+        def renamed(ok):
+            if not ok:
+                raise ValueError("目标键已存在或名称为空")
+            self.key = new
+            self.rename.setEnabled(False)
+            self.pane.tabs.setTabText(self.pane.tabs.indexOf(self), self.title())
+            self.pane.tabs.setTabToolTip(self.pane.tabs.indexOf(self), display(new))
+            self.pane.reload()
+
+        self.pane.redis_write(lambda: db.raw.renamenx(key, new), renamed)
 
     def change_ttl(self):
         self.db.writable()
         n = int(self.ttl.text())
-        if n == -1:
-            self.db.raw.persist(self.key)
-        elif n > 0:
-            if not self.db.raw.expire(self.key, n):
-                raise ValueError("键已过期")
-        else:
+        if n != -1 and n <= 0:
             raise ValueError("请输入正整数或 -1（永久）")
-        self.ttl.setModified(False)
-        self.apply_ttl.setEnabled(False)
-        self.note.setText("已永久保存" if n == -1 else f"已设置 TTL · {n} 秒")
+        db, key = self.db, self.key
+
+        def apply():
+            if n == -1:
+                db.raw.persist(key)
+            elif not db.raw.expire(key, n):
+                raise ValueError("键已过期")
+
+        def updated(_):
+            self.ttl.setModified(False)
+            self.apply_ttl.setEnabled(False)
+            self.note.setText("已永久保存" if n == -1 else f"已设置 TTL · {n} 秒")
+
+        self.pane.redis_write(apply, updated)
 
     def delete(self):
         self.db.writable()
         if confirm(f"确认删除 db{self.db.redis_index} / {display(self.key)}？"):
-            self.db.raw.delete(self.key)
-            self.removed()
+            db, key = self.db, self.key
+            self.pane.redis_write(lambda: db.raw.delete(key), lambda _: self.removed())
 
     def removed(self):
         self.pane.tabs.removeTab(self.pane.tabs.indexOf(self))

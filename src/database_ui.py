@@ -3,6 +3,7 @@ from catalog import Browser
 from db_toolbar import ToolStrip
 from transfer import *
 from store import uid
+from sql_script import Report, Script, statements
 
 
 def export_csv(parent, values):
@@ -20,6 +21,7 @@ def current_sql(text, offset):
     if not text.strip():
         return ""
     start = 0
+    statement = ""
     for statement in sqlparse.split(text):
         loc = text.find(statement, start)
         if loc < 0:
@@ -33,7 +35,7 @@ def current_sql(text, offset):
 class Highlight(QSyntaxHighlighter):
     def highlightBlock(self, text):
         for m in re.finditer(
-            r"--.*|'(?:''|[^'])*'|\b(SELECT|FROM|WHERE|ORDER|BY|INSERT|INTO|VALUES|UPDATE|SET|DELETE|JOIN|AND|OR|LIMIT|GROUP|AS|CREATE|TABLE|ALTER|NULL|NOT|EXPLAIN|DESC|ASC|HAVING|COUNT|SUM)\b",
+            r"--.*|'(?:''|[^'])*'|\b(SELECT|FROM|WHERE|ORDER|BY|INSERT|INTO|VALUES|UPDATE|SET|DELETE|JOIN|AND|OR|LIMIT|GROUP|AS|CREATE|TABLE|ALTER|NULL|NOT|BEGIN|TRANSACTION|START|COMMIT|ROLLBACK|LOCAL|DEFAULT|EXPLAIN|DESC|ASC|HAVING|COUNT|SUM)\b",
             text,
             re.I,
         ):
@@ -394,40 +396,62 @@ class TablePage(QWidget):
             )[0]
             if not path:
                 return
-            first = next(input_rows(path), {})
-            if not first or not isinstance(first, dict):
-                raise ValueError("缺少可映射的数据")
-            cols = [x[0] for x in self.d.columns(obj)]
-            t = table()
-            t.setMinimumSize(645, 270)
-            fill(
-                t,
-                ["文件字段", "首行样本", "目标列"],
-                [[k, v, ""] for k, v in first.items()],
-            )
-            for i, k in enumerate(first):
-                t.setCellWidget(i, 2, combo(["（忽略）"] + cols, k))
-            if not form("导入映射 · " + self.d.name(obj), [("", t)], "检查导入", 710):
-                return
-            mapping = {
-                k: (
-                    t.cellWidget(i, 2).currentText()
-                    if t.cellWidget(i, 2).currentIndex() > 0
-                    else None
+
+            def read_mapping():
+                first = next(input_rows(path), {})
+                if not first or not isinstance(first, dict):
+                    raise ValueError("缺少可映射的数据")
+                return first, [x[0] for x in self.d.columns(obj)]
+
+            def mapped(result):
+                if self.closed or self.pane.closed or self.app.exiting:
+                    return
+                self.setEnabled(True)
+                if isinstance(result, Exception):
+                    return warn(result)
+                first, cols = result
+                t = table()
+                t.setMinimumSize(645, 270)
+                fill(
+                    t,
+                    ["文件字段", "首行样本", "目标列"],
+                    [[k, v, ""] for k, v in first.items()],
                 )
-                for i, k in enumerate(first)
-            }
-            chosen = [x for x in mapping.values() if x]
-            if not chosen or len(set(chosen)) != len(chosen):
-                raise ValueError("映射为空或存在重复列")
-            if not confirm(f'向 {self.p["name"]} / {obj} 写入 {len(chosen)} 个字段？'):
-                return
+                for i, k in enumerate(first):
+                    t.setCellWidget(i, 2, combo(["（忽略）"] + cols, k))
+                if not form(
+                    "导入映射 · " + self.d.name(obj), [("", t)], "检查导入", 710
+                ):
+                    return
+                mapping = {
+                    k: (
+                        t.cellWidget(i, 2).currentText()
+                        if t.cellWidget(i, 2).currentIndex() > 0
+                        else None
+                    )
+                    for i, k in enumerate(first)
+                }
+                chosen = [x for x in mapping.values() if x]
+                if not chosen or len(set(chosen)) != len(chosen):
+                    raise ValueError("映射为空或存在重复列")
+                if not confirm(
+                    f'向 {self.p["name"]} / {obj} 写入 {len(chosen)} 个字段？'
+                ):
+                    return
+                self.run_exchange(obj, path, mapping)
+
+            self.setEnabled(False)
+            work(read_mapping, mapped, mapped)
         else:
             path = QFileDialog.getSaveFileName(
                 self, "导出全表", obj[1] + ".csv", "数据文件 (*.csv *.json)"
             )[0]
             if not path:
                 return
+            self.run_exchange(obj, path)
+
+    def run_exchange(self, obj, path, mapping=None):
+        imp = mapping is not None
         self.app.job(
             ("导入 " if imp else "导出 ") + obj[1],
             lambda tick: (
@@ -447,13 +471,18 @@ class Database(QWidget):
         self.d = d
         self.closed = False
         self.obj = None
+        self.pending_writes = 0
+        self.script_page = None
         self.tables = {}
         self.tree = QTreeWidget()
         self.tree.setObjectName("databaseTree")
-        style(self.tree, """
+        style(
+            self.tree,
+            """
             QTreeWidget::item {padding:4px 1px}
             QTreeWidget::item:selected {color:@accent;background:@tint}
-        """)
+        """,
+        )
         self.tree.setHeaderHidden(True)
         self.tree.itemDoubleClicked.connect(lambda item, col: guard(self.open, item))
         self.search = edit("", "筛选对象" if not d.redis else "匹配模式，如 user:*")
@@ -589,6 +618,10 @@ class Database(QWidget):
 
     def close_pages(self, pages):
         targets = [w for w in pages if self.tabs.indexOf(w) > 0]
+        if self.script_page in targets:
+            self.tabs.setCurrentWidget(self.script_page)
+            warn("脚本正在执行，请先停止")
+            return
         dirty = 0
         for w in targets:
             if isinstance(w, TablePage):
@@ -630,6 +663,9 @@ class Database(QWidget):
         if i <= 0 or i >= self.tabs.count():
             return
         w = self.tabs.widget(i)
+        if w is self.script_page:
+            warn("脚本正在执行，请先停止")
+            return
         if isinstance(w, TablePage):
             if w.pending and not confirm("当前表还有未提交修改，放弃这些修改并关闭？"):
                 return
@@ -813,6 +849,7 @@ class Database(QWidget):
         target = self.d
         ch = self.p["kind"] == "ClickHouse"
         running = None
+        relational = not (target.redis or ch)
         if target.redis:
             database = f"db{target.redis_index}"
         elif database is None:
@@ -829,16 +866,103 @@ class Database(QWidget):
         if not self.d.redis:
             sql.highlight = Highlight(sql.document())
 
-        def tx(action):
-            def changed(_):
-                state = "手动事务 · 整个连接" if self.d.manual else "自动提交"
+        def run_script(parts, menu=False):
+            nonlocal running
+            if not parts:
+                return
+            if self.script_page is not None:
+                self.tabs.setCurrentWidget(self.script_page)
+                return
+            if not menu and any(not part.read for part in parts):
+                title = tr(
+                    "在 {name} / {db} 执行 {n} 条 SQL？",
+                    name=self.p["name"],
+                    db=database or tr("未选库"),
+                    n=len(parts),
+                )
+                preview = "\n".join(part.sql for part in parts)
+                if not confirm(
+                    title + "\n" + preview[:900] + ("…" if len(preview) > 900 else "")
+                ):
+                    return
+            self.script_page = w
+            running = job = Script(parts)
+            tools.buttons["run"].setEnabled(False)
+            summary.setRowCount(0)
+            messages.clear()
+            res.setRowCount(0)
+            res.setColumnCount(0)
+            if hasattr(res, "values"):
+                del res.values
+            bind(status, "执行中…")
+            start = time.monotonic()
+
+            def finish(report):
+                nonlocal running
+                self.script_page = running = None
+                tools.buttons["run"].setEnabled(True)
+                state = "手动事务 · 整个连接" if target.manual else "自动提交"
                 for page in self.tables.values():
                     bind(page.txlabel, state)
-                bind(status, state)
-                if self.d.pg:
+                for i in range(self.tabs.count()):
+                    page = self.tabs.widget(i)
+                    if hasattr(page, "transaction_label"):
+                        bind(page.transaction_label, state)
+                if target.pg:
                     self.browser.update_create_database()
+                rows = [
+                    (q, tr(msg), f"{seconds:.6f}s")
+                    for q, msg, seconds in report.entries
+                ]
+                fill(
+                    summary,
+                    ["SQL 语句", "消息", "耗时"],
+                    [
+                        (
+                            q.splitlines()[0] + (" …" if "\n" in q else ""),
+                            msg.splitlines()[0],
+                            duration,
+                        )
+                        for q, msg, duration in rows
+                    ],
+                )
+                summary.setColumnWidth(0, max(300, output.width() // 2))
+                messages.setPlainText(
+                    "\n\n".join(
+                        f"{i}. {q}\n{msg}  {duration}"
+                        for i, (q, msg, duration) in enumerate(rows, 1)
+                    )
+                )
+                ms = f"{(time.monotonic()-start)*1000:.1f}"
+                if report.result:
+                    res.values = report.result
+                    fill(res, *report.result, data_headers=True)
+                if report.error:
+                    if not rows:
+                        messages.setPlainText(tr(report.error))
+                    if report.rollback:
+                        messages.appendPlainText(tr(report.rollback))
+                    messages.moveCursor(QTextCursor.End)
+                    output.setCurrentWidget(messages)
+                    bind(status, "执行失败")
+                elif report.result:
+                    output.setCurrentWidget(res)
+                    bind(
+                        status,
+                        "返回 {n} 行 · {ms} ms　 查询最多显示 1000 行",
+                        n=len(report.result[1]),
+                        ms=ms,
+                    )
+                else:
+                    output.setCurrentWidget(summary)
+                    bind(status, "执行成功 · {ms} ms", ms=ms)
 
-            work(lambda: self.d.tx(action), changed)
+            self.app.write_async(
+                self,
+                lambda: job.run(target, None if menu else database),
+                finish,
+                lambda error: finish(Report(error=str(error))),
+            )
 
         def complete():
             cursor = sql.textCursor()
@@ -882,21 +1006,28 @@ class Database(QWidget):
                 cursor.insertText(action.text())
 
         def stop():
-            if not ch:
+            if relational:
+                if running:
+                    job = running
+                    job.stopped.set()
+                    work(lambda: job.cancel(target))
+            elif not ch:
                 work(target.cancel)
             elif running:
                 query_id = running
                 work(lambda: target.cancel(query_id))
 
-        def execute(explain=False):
+        def execute(explain=False, scope="auto"):
             nonlocal running
             if running:
                 return
+            selection = sql.textCursor().selectedText().replace("\u2029", "\n")
+            if scope == "selection" and not selection.strip():
+                raise ValueError("请先选择 SQL")
             stmt = (
-                sql.textCursor().selectedText().replace("\u2029", "\n")
-                or sql.toPlainText()
+                sql.toPlainText() if scope == "all" else selection or sql.toPlainText()
             ).strip()
-            if not self.d.redis and not sql.textCursor().hasSelection():
+            if scope == "current" or ((ch or explain) and not selection):
                 prefix = (
                     sql.toPlainText()
                     .encode("utf-16-le")[: sql.textCursor().position() * 2]
@@ -908,7 +1039,12 @@ class Database(QWidget):
             if explain:
                 if not re.match(r"^select\b", stmt, re.I):
                     raise ValueError("请选择 SELECT 语句")
+                if relational and len(statements(stmt)) != 1:
+                    raise ValueError("请选中一条语句执行")
                 stmt = "EXPLAIN " + stmt
+            if relational:
+                run_script(statements(stmt))
+                return
             if (
                 not self.d.redis
                 and not re.match(r"^(select|show|describe|explain)\b", stmt, re.I)
@@ -967,9 +1103,7 @@ class Database(QWidget):
             def run():
                 if target.redis:
                     return ["结果"], [(target.command(stmt),)]
-                if ch:
-                    return target.query_in(stmt, database, query_id)
-                return target.query_in(stmt, database)
+                return target.query_in(stmt, database, query_id)
 
             work(run, done, fail)
 
@@ -998,6 +1132,9 @@ class Database(QWidget):
                 return
             export_csv(self, res.values)
 
+        def tx(action):
+            run_script(statements(action), menu=True)
+
         def options():
             ops = QMenu(self)
             for key, fn in [
@@ -1018,7 +1155,29 @@ class Database(QWidget):
             tools = row(btn("▶ 运行", execute, "primary"), None)
         else:
             tools = ToolStrip()
-            tools.tool("run", "运行当前语句或选区", execute)
+            tools.tool(
+                "run",
+                "运行选区或全部 SQL" if relational else "运行当前语句或选区",
+                execute,
+            )
+            if relational:
+                button = tools.buttons["run"]
+                menu = QMenu(button)
+                for title, scope in (
+                    ("运行全部", "all"),
+                    ("运行选区", "selection"),
+                    ("运行当前语句", "current"),
+                ):
+                    action = menu.addAction(tr(title))
+                    bind(action, title)
+                    action.triggered.connect(
+                        lambda checked=False, mode=scope: guard(execute, False, mode)
+                    )
+                button.setObjectName("scriptRun")
+                button.setMenu(menu)
+                button.setPopupMode(QToolButton.MenuButtonPopup)
+                button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+                bind(button, "运行")
             tools.tool("stop", "停止查询", stop)
             tools.addSeparator()
             tools.tool(
@@ -1047,7 +1206,26 @@ class Database(QWidget):
                 tools.addWidget(selector)
             else:
                 tools.addWidget(label("  " + (database or "未选库"), "muted"))
-        w = box(tools, (split(sql, res, vertical=True, sizes=[320, 360]), 1), status)
+        output = res
+        if relational:
+            transaction_label = bind(
+                label("", "muted"),
+                "手动事务 · 整个连接" if target.manual else "自动提交",
+            )
+            tools.addSeparator()
+            tools.addWidget(transaction_label)
+            output = QTabWidget()
+            summary = table()
+            messages = QPlainTextEdit()
+            messages.setReadOnly(True)
+            for title, page in (("结果", res), ("消息", messages), ("摘要", summary)):
+                i18n.tab(output, output.addTab(page, ""), title)
+        w = box(tools, (split(sql, output, vertical=True, sizes=[320, 360]), 1), status)
+        if relational:
+            w.transaction_label = transaction_label
+            w.summary = summary
+            w.messages = messages
+            w.output = output
         w.script = sql
         w.tools = tools
         w.results = res
@@ -1169,25 +1347,45 @@ class Database(QWidget):
         if not key:
             raise ValueError("请输入键名")
         kind, f, v = typ.currentText(), fld.text(), val.toPlainText()
-        with self.d.raw.pipeline() as r:
-            r.watch(key)
-            if r.exists(key):
-                raise ValueError("键已存在")
-            r.multi()
-            if kind == "string":
-                r.set(key, v, nx=True)
-            elif kind == "hash":
-                r.hset(key, f, v)
-            elif kind == "list":
-                r.rpush(key, v)
-            elif kind == "set":
-                r.sadd(key, f)
-            elif kind == "zset":
-                r.zadd(key, {f: float(v)})
+        db = self.d
+
+        def create():
+            with db.raw.pipeline() as r:
+                r.watch(key)
+                if r.exists(key):
+                    raise ValueError("键已存在")
+                r.multi()
+                if kind == "string":
+                    r.set(key, v, nx=True)
+                elif kind == "hash":
+                    r.hset(key, f, v)
+                elif kind == "list":
+                    r.rpush(key, v)
+                elif kind == "set":
+                    r.sadd(key, f)
+                elif kind == "zset":
+                    r.zadd(key, {f: float(v)})
+                else:
+                    r.xadd(key, {f: v})
+                r.execute()
+
+        self.redis_write(
+            create, lambda _: self.reload(select_key=key) if self.d is db else None
+        )
+
+    def redis_write(self, fn, done):
+        if self.pending_writes:
+            return
+        self.setEnabled(False)
+
+        def finished(result):
+            self.setEnabled(True)
+            if isinstance(result, Exception):
+                warn(result)
             else:
-                r.xadd(key, {f: v})
-            r.execute()
-        self.reload(select_key=key)
+                done(result)
+
+        self.app.write_async(self, fn, finished, finished)
 
     def backup(self, database=None):
         from backup import utility, native_backup
